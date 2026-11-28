@@ -7,6 +7,7 @@ import { settingDefinitions, type SettingDefinitionBase, type SettingId } from "
 import type { UrxfChunk, UrxfFile } from "../src/catalog/urxf.js";
 import { applyCurrent } from "../src/composition/apply.js";
 import { EXCLUDED, PHASES } from "../src/composition/coverage.js";
+import { PendingEffects } from "../src/composition/effects.js";
 import { PLAN_ITEM_LIMIT, planCurrent } from "../src/composition/plan.js";
 import { targetsOf } from "../src/composition/targets.js";
 import { ConsoleLockGuard } from "../src/operations/console-lock.js";
@@ -324,6 +325,50 @@ describe("CURRENT composition (K36, F18)", () => {
       // Steps that no earlier step affects stay verified.
       expect(result.steps.filter((s) => s.setting === "channel.fader").every((s) => s.unverified.length === 0), model).toBe(true);
     }
+  });
+
+  it("take a caller's earlier unsent writes in a dry run, and add the import's own to them (O13)", async () => {
+    for (const model of models) {
+      const plan = planCurrent(synthesize(model), model);
+      // The lock off, the file's rate, and FX 1 and FX 2 holding the file's effects.
+      class Unit extends FakeTransport {
+        override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
+          const value = { 895: "0", 766: "48000", 679: "0", 683: "768" }[address.paramId] ?? "0";
+          this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
+          return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
+        }
+      }
+      const unit = new Unit();
+      const context = new OperationContext(unit, model);
+      const guard = await ConsoleLockGuard.open(context);
+      // A command file's earlier line set MIX 1's left GEQ Limit and sent nothing.
+      const pending = new PendingEffects();
+      pending.add({ setting: "bus.geq.limit", target: { bus: "mix-1", side: "left" } });
+      const result = await applyCurrent(context, plan, { guard, dryRun: true, pending });
+      await guard.release();
+      expect(result.error, model).toBeNull();
+      expect(unit.calls.filter((c) => c.method.startsWith("set")), model).toEqual([]);
+      // The import's own FX type writes are now the caller's too: a later line's FX parameter is unverified.
+      expect([...pending.affecting({ setting: "bus.fx.parameter", target: { bus: "fx-1", effect: "rev-x-hall", parameter: "decay" } })], model).toEqual(
+        expect.arrayContaining(["fx_type_matches"]),
+      );
+      // The caller's earlier write is kept, and a write nothing recorded affects stays verified.
+      expect([...pending.affecting({ setting: "bus.geq.gain", target: { bus: "mix-1", side: "left", band: "20" } })], model).toEqual(["geq_limit_allows_gain"]);
+      expect([...pending.affecting({ setting: "channel.fader", target: { channel: 1 } })], model).toEqual([]);
+    }
+  });
+
+  it("record each write's effects, and nothing for a write without one (O13, K40)", () => {
+    const pending = new PendingEffects();
+    expect([...pending.affecting({ setting: "bus.fx.parameter", target: { bus: "fx-1" } })]).toEqual([]);
+    pending.add({ setting: "channel.fader", target: { channel: 1 } });
+    pending.add({ setting: "device.follow-usb", target: {} });
+    pending.add({ setting: "bus.geq.link", target: { bus: "mix-2" } });
+    pending.add({ setting: "bus.fx.parameter", target: { bus: "fx-2", parameter: "room-size" } });
+    expect([...pending.affecting({ setting: "device.sample-rate", target: null })]).toEqual(["follow_usb_off"]);
+    expect([...pending.affecting({ setting: "bus.geq.gain", target: { bus: "mix-2", side: "right", band: "20" } })]).toEqual(["geq_limit_allows_gain"]);
+    expect([...pending.affecting({ setting: "bus.fx.parameter", target: { bus: "fx-2", parameter: "reverb-time" } })]).toEqual(["revx_room_size"]);
+    expect([...pending.affecting({ setting: "bus.fx.parameter", target: { bus: "fx-1", parameter: "reverb-time" } })]).toEqual([]);
   });
 
   it("order each phase by target, every target's settings together (K36)", () => {

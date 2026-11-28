@@ -16,6 +16,8 @@ export type * from "./lifecycle.js";
 export { PLAN_ITEM_LIMIT, planCurrent } from "../composition/plan.js";
 export type { CurrentPlan, Omission, PlannedStep } from "../composition/plan.js";
 export { applyCurrent } from "../composition/apply.js";
+export { PendingEffects } from "../composition/effects.js";
+export type { PlannedWrite } from "../composition/effects.js";
 export type { ApplyResult, StepResult } from "../composition/apply.js";
 export { EXCLUDED, PHASES } from "../composition/coverage.js";
 export type { OmissionReason } from "../composition/coverage.js";

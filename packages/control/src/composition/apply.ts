@@ -19,6 +19,7 @@ import { DEVICE_RULES } from "../catalog/device.js";
 import { dryRunSettingAfter, readSetting, writeSetting, type WriteArgs } from "../operations/registry.js";
 import { codecOf } from "../operations/rules.js";
 import type { UnverifiedCondition, WriteOutcome } from "../operations/results.js";
+import { PendingEffects } from "./effects.js";
 import type { CurrentPlan, PlannedStep } from "./plan.js";
 
 export interface StepResult extends PlannedStep {
@@ -263,12 +264,15 @@ async function watchRate(context: OperationContext, fileRate: number, record: Im
  * steps, and a dry run makes the same reads. The plan carries its own model
  * and file rate, so the values sent, the omissions and the rate checked come
  * from one file; a plan built for another model is refused before any
- * request.
+ * request. A dry run that follows other unsent writes, such as a command
+ * file's earlier lines, takes them as `options.pending` (O13): its steps'
+ * conditions those writes can change are unverified, and its own steps are
+ * added to it for what comes after.
  */
 export async function applyCurrent(
   context: OperationContext,
   plan: CurrentPlan,
-  options: { readonly guard: ConsoleLockGuard; readonly dryRun?: boolean },
+  options: { readonly guard: ConsoleLockGuard; readonly dryRun?: boolean; readonly pending?: PendingEffects },
 ): Promise<ApplyResult> {
   const results: StepResult[] = plan.steps.map((step) => ({ ...step, outcome: "not_sent", error: null, unverified: [] }));
   if (context.model !== plan.model) {
@@ -282,19 +286,19 @@ export async function applyCurrent(
     return { steps: results, error: failure?.code ?? "internal_error", cleanup: null, later: failure?.later ?? null };
   }
   try {
-    return await run(context, plan, results, options.dryRun === true);
+    return await run(context, plan, results, options.dryRun === true, options.pending ?? new PendingEffects());
   } finally {
     detach();
   }
 }
 
-async function run(context: OperationContext, plan: CurrentPlan, results: StepResult[], dryRun: boolean): Promise<ApplyResult> {
+async function run(context: OperationContext, plan: CurrentPlan, results: StepResult[], dryRun: boolean, pending: PendingEffects): Promise<ApplyResult> {
   const record = new ImportRecord(context);
   const rate = await watchRate(context, plan.fileRate, record);
   let cleanup: string | null;
   try {
     if (!rate.ended) {
-      await runSteps(context, plan, results, record, dryRun);
+      await runSteps(context, plan, results, record, dryRun, pending);
     }
   } finally {
     cleanup = await rate.release();
@@ -304,9 +308,15 @@ async function run(context: OperationContext, plan: CurrentPlan, results: StepRe
   return { steps: results, error: record.error ?? cleanup, cleanup, later: record.later };
 }
 
-async function runSteps(context: OperationContext, plan: CurrentPlan, results: StepResult[], record: ImportRecord, dryRun: boolean): Promise<void> {
+async function runSteps(
+  context: OperationContext,
+  plan: CurrentPlan,
+  results: StepResult[],
+  record: ImportRecord,
+  dryRun: boolean,
+  pending: PendingEffects,
+): Promise<void> {
   // O13: in a dry run nothing is sent, so every earlier step stays a pending change to what later steps check.
-  const pending = new PendingEffects();
   const failWith = (index: number, error: unknown, outcome: WriteOutcome): void => {
     const failure = operationFailureOf(error);
     const step = results[index] as StepResult;
@@ -345,61 +355,5 @@ async function runSteps(context: OperationContext, plan: CurrentPlan, results: S
   // cause of its failure or beside one. A dry run settles only after the release.
   if (!dryRun) {
     record.settle();
-  }
-}
-
-/**
- * The prerequisite conditions earlier planned steps can change (O13, K40), by
- * what they affect: an FX bus's type write changes its type and resets Room
- * Size; a Room Size write changes the Reverb Time conversion; an EQ Type
- * write changes the GEQ type; a Limit write changes that side's range, and a
- * Link write copies the Limit to the other side; a Follow USB write changes
- * Follow USB. The set only grows; a later step does not clear it.
- */
-class PendingEffects {
-  readonly #conditions = new Map<string, Set<UnverifiedCondition>>();
-
-  #mark(key: string, ...conditions: UnverifiedCondition[]): void {
-    const set = this.#conditions.get(key) ?? new Set<UnverifiedCondition>();
-    for (const condition of conditions) set.add(condition);
-    this.#conditions.set(key, set);
-  }
-
-  add(step: PlannedStep): void {
-    const target = step.target as { bus?: string; side?: string; parameter?: string };
-    switch (step.setting) {
-      case "bus.fx.type":
-        this.#mark(`fx ${target.bus}`, "fx_type_matches", "revx_room_size");
-        break;
-      case "bus.fx.parameter":
-        if (target.parameter === "room-size") this.#mark(`fx ${target.bus}`, "revx_room_size");
-        break;
-      case "bus.eq.type":
-        this.#mark(`geq ${target.bus}`, "geq_type_selected");
-        break;
-      case "bus.geq.limit":
-        this.#mark(`limit ${target.bus} ${target.side}`, "geq_limit_allows_gain");
-        break;
-      case "bus.geq.link":
-        this.#mark(`limit ${target.bus} left`, "geq_limit_allows_gain");
-        this.#mark(`limit ${target.bus} right`, "geq_limit_allows_gain");
-        break;
-      case "device.follow-usb":
-        this.#mark("device", "follow_usb_off");
-        break;
-    }
-  }
-
-  affecting(step: PlannedStep): ReadonlySet<UnverifiedCondition> {
-    const target = step.target as { bus?: string; side?: string };
-    const keys =
-      step.setting === "bus.fx.parameter"
-        ? [`fx ${target.bus}`]
-        : step.setting.startsWith("bus.geq.")
-          ? [`geq ${target.bus}`, `limit ${target.bus} ${target.side}`]
-          : step.setting === "device.sample-rate"
-            ? ["device"]
-            : [];
-    return new Set(keys.flatMap((key) => [...(this.#conditions.get(key) ?? [])]));
   }
 }
