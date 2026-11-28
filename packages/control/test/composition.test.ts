@@ -329,31 +329,41 @@ describe("CURRENT composition (K36, F18)", () => {
 
   it("take a caller's earlier unsent writes in a dry run, and add the import's own to them (O13)", async () => {
     for (const model of models) {
-      const plan = planCurrent(synthesize(model), model);
-      // The lock off, the file's rate, and FX 1 and FX 2 holding the file's effects.
+      // STEREO's GEQ bank is the file's; the file writes no EQ Type before STEREO's GEQ steps.
+      const plan = planCurrent(synthesize(model, { "497:0": 2 }), model);
+      // The lock off, the file's rate, FX 1 and FX 2 holding the file's effects, and STEREO on Flex12GEQ.
       class Unit extends FakeTransport {
         override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
-          const value = { 895: "0", 766: "48000", 679: "0", 683: "768" }[address.paramId] ?? "0";
+          const value = ({ 895: "0", 766: "48000", 679: "0", 683: "768", 497: "2" } as Record<number, string>)[address.paramId] ?? "0";
           this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
           return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
         }
       }
-      const unit = new Unit();
-      const context = new OperationContext(unit, model);
-      const guard = await ConsoleLockGuard.open(context);
-      // A command file's earlier line set MIX 1's left GEQ Limit and sent nothing.
+      const preview = async (pending?: PendingEffects) => {
+        const unit = new Unit();
+        const context = new OperationContext(unit, model);
+        const guard = await ConsoleLockGuard.open(context);
+        const result = await applyCurrent(context, plan, { guard, dryRun: true, pending });
+        await guard.release();
+        expect(result.error, model).toBeNull();
+        expect(unit.calls.filter((c) => c.method.startsWith("set")), model).toEqual([]);
+        return result.steps.filter((s) => s.setting.startsWith("bus.geq.") && (s.target as { bus: string }).bus === "stereo");
+      };
+      // Alone, STEREO's GEQ steps check the EQ Type the device holds.
+      const alone = await preview();
+      expect(alone.length, model).toBeGreaterThan(0);
+      expect(alone.some((s) => s.unverified.includes("geq_type_selected")), model).toBe(false);
+      // After a command file's earlier line set STEREO's EQ Type and sent nothing, that check is unverified.
       const pending = new PendingEffects();
-      pending.add({ setting: "bus.geq.limit", target: { bus: "mix-1", side: "left" } });
-      const result = await applyCurrent(context, plan, { guard, dryRun: true, pending });
-      await guard.release();
-      expect(result.error, model).toBeNull();
-      expect(unit.calls.filter((c) => c.method.startsWith("set")), model).toEqual([]);
+      pending.add({ setting: "bus.eq.type", target: { bus: "stereo" } });
+      const after = await preview(pending);
+      expect(after.length, model).toBe(alone.length);
+      expect(after.every((s) => s.unverified.includes("geq_type_selected")), model).toBe(true);
       // The import's own FX type writes are now the caller's too: a later line's FX parameter is unverified.
       expect([...pending.affecting({ setting: "bus.fx.parameter", target: { bus: "fx-1", effect: "rev-x-hall", parameter: "decay" } })], model).toEqual(
         expect.arrayContaining(["fx_type_matches"]),
       );
-      // The caller's earlier write is kept, and a write nothing recorded affects stays verified.
-      expect([...pending.affecting({ setting: "bus.geq.gain", target: { bus: "mix-1", side: "left", band: "20" } })], model).toEqual(["geq_limit_allows_gain"]);
+      // A write nothing recorded affects stays verified.
       expect([...pending.affecting({ setting: "channel.fader", target: { channel: 1 } })], model).toEqual([]);
     }
   });
