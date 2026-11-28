@@ -1234,6 +1234,7 @@ fn scripted(end_before_write: Option<usize>) -> Scripted {
         shared: Arc::new(super::Shared {
             state: std::sync::Mutex::new(super::State::default()),
             link_end: std::sync::Mutex::new(None),
+            receiving: std::sync::Mutex::new(()),
             loss: std::sync::Mutex::new(None),
             // No reader runs beside a scripted write.
             ops: std::sync::Mutex::new(super::SocketOps::default()),
@@ -3578,7 +3579,7 @@ mod notifications {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Arc, Mutex, OnceLock, Weak};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     fn param(param_id: u32) -> ParameterAddress {
         ParameterAddress {
@@ -3749,6 +3750,70 @@ mod notifications {
             !connection.adopt_notifications(first.ticket),
             "a stale ticket"
         );
+    }
+
+    #[test]
+    fn a_notification_cutoff_counts_every_queued_record_until_its_batches_are_acknowledged() {
+        let (port, push) = pushing_unit(Duration::ZERO);
+        let (connection, batches) = connect(port);
+        let _token = activate(&connection, &[p(1)]);
+        assert_eq!(connection.notification_cutoff(), 0);
+        assert!(connection.has_adopted_notifications(0));
+        push.send(notify_param(1, 1)).unwrap();
+        let first = next(&batches);
+        // Received while the first batch is in delivery: queued, not delivered.
+        push.send(notify_param(1, 2)).unwrap();
+        push.send(notify_param(9, 0)).unwrap();
+        push.send(notify_param(1, 3)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while connection.notification_cutoff() < 3 {
+            assert!(Instant::now() < deadline, "the records were not queued");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let cutoff = connection.notification_cutoff();
+        assert_eq!(cutoff, 3, "an unowned address is not queued");
+        assert!(!connection.has_adopted_notifications(1));
+        assert!(connection.adopt_notifications(first.ticket));
+        assert!(connection.has_adopted_notifications(1));
+        assert!(
+            !connection.has_adopted_notifications(cutoff),
+            "the records after the first batch are still waiting"
+        );
+        let second = next(&batches);
+        assert_eq!(second.records.len(), 2);
+        assert!(connection.adopt_notifications(second.ticket));
+        assert!(connection.has_adopted_notifications(cutoff));
+        assert_eq!(connection.notification_cutoff(), cutoff);
+    }
+
+    #[test]
+    fn a_notification_cutoff_counts_a_record_received_before_it_while_it_is_still_being_routed() {
+        let (port, push) = pushing_unit(Duration::ZERO);
+        let (connection, batches) = connect(port);
+        let _token = activate(&connection, &[p(1)]);
+        // The reader holds the next frame it takes out of the buffer, after giving it its receipt time.
+        let (release, wait) = mpsc::channel();
+        *crate::connection::lock(&connection.shared.receipt_gate) = Some(wait);
+        push.send(notify_param(1, 7)).unwrap();
+        super::wait_until(|| crate::connection::lock(&connection.shared.receipt_gate).is_none());
+        let connection = Arc::new(connection);
+        let taking = {
+            let connection = Arc::clone(&connection);
+            thread::spawn(move || connection.notification_cutoff())
+        };
+        // The cutoff waits for the frame the reader holds, so it cannot miss it.
+        thread::sleep(Duration::from_millis(100));
+        assert!(
+            !taking.is_finished(),
+            "the cutoff did not wait for the frame being routed"
+        );
+        release.send(()).unwrap();
+        let cutoff = taking.join().unwrap();
+        assert_eq!(cutoff, 1);
+        assert!(!connection.has_adopted_notifications(cutoff));
+        let batch = next(&batches);
+        assert!(connection.adopt_notifications(batch.ticket));
+        assert!(connection.has_adopted_notifications(cutoff));
     }
 
     #[test]

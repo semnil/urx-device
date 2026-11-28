@@ -208,6 +208,12 @@ struct Shared {
     /// before reporting it, and the worker starts each write while holding
     /// this lock, so a write never starts after the end is recorded.
     link_end: Mutex<Option<RequestCause>>,
+    /// Held by the reader from taking a frame out of the buffer, which gives
+    /// it its receipt time, until the notification it carries is queued or
+    /// dropped; never while it waits for input. A notification cutoff taken
+    /// under it counts every record received before it
+    /// ([`Connection::notification_cutoff`]). Taken before `link_end`.
+    receiving: Mutex<()>,
     /// How the link was lost, recorded before a `connection_lost` end is
     /// (R1-L-A). The first one recorded stands.
     loss: Mutex<Option<LinkLoss>>,
@@ -245,8 +251,9 @@ struct Shared {
     /// byte, with the end gate held, until signalled.
     #[cfg(test)]
     first_byte_gate: Mutex<Option<Receiver<()>>>,
-    /// Holds the next frame taken out of the buffer, with the end gate held,
-    /// before it is routed, when a receipt observer watches, until signalled.
+    /// Holds the next frame taken out of the buffer, with the receiving lock
+    /// (and, when a receipt observer watches, the end gate) held, before it
+    /// is routed, until signalled.
     #[cfg(test)]
     receipt_gate: Mutex<Option<Receiver<()>>>,
 }
@@ -538,6 +545,7 @@ impl Connection {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             link_end: Mutex::new(None),
+            receiving: Mutex::new(()),
             loss: Mutex::new(None),
             ops: Mutex::new(SocketOps {
                 reading: true,
@@ -816,6 +824,40 @@ impl Connection {
         // A held result's wait tracks the earliest send deadline.
         self.shared.advance.notify_all();
         let _ = self.events.send(Event::Wake);
+    }
+
+    /// The notification records this connection has queued so far, those
+    /// already acknowledged included: a receive cutoff, as a reply received
+    /// now carries (K12). An application that compares it with
+    /// [`Connection::has_adopted_notifications`] learns when every record
+    /// received before this moment has been acknowledged, whatever batches
+    /// they were delivered in. Zero on a connection opened without
+    /// notifications.
+    ///
+    /// A record whose frame the reader has taken out of the buffer is counted
+    /// once it is queued: the cutoff waits for the frame the reader is
+    /// routing, never for input. Routing that frame can run the receipt
+    /// observer and wait for a write's send gate (`submit_gated`), so the
+    /// caller holds none of the locks either of them takes, and never calls
+    /// this from them. A timer that guards its state with such a lock takes
+    /// the cutoff first, then locks the state and checks again whether its
+    /// deadline still holds.
+    pub fn notification_cutoff(&self) -> u64 {
+        let _receiving = lock(&self.shared.receiving);
+        self.shared
+            .notifications
+            .as_ref()
+            .map_or(0, |queue| lock(queue).accepted())
+    }
+
+    /// Whether every notification record queued before `cutoff` (from
+    /// [`Connection::notification_cutoff`]) has been acknowledged. Always
+    /// true on a connection opened without notifications.
+    pub fn has_adopted_notifications(&self, cutoff: u64) -> bool {
+        self.shared
+            .notifications
+            .as_ref()
+            .is_none_or(|queue| lock(queue).has_adopted(cutoff))
     }
 
     /// Acknowledges the notification batch `ticket` once its records are
@@ -1861,10 +1903,12 @@ fn read_until_stopped(
         // observer, under the end gate a write's first byte starts under, so the reader and the
         // writer order a receipt and a first byte alike (`Connection::submit_gated`). The wait for
         // input stays outside it.
+        let mut receiving = Some(lock(&shared.receiving));
         let mut gate = at_receipt.map(|_| shared.link_end());
         let read = match reader.take_frame() {
             Ok(None) => {
                 drop(gate.take());
+                drop(receiving.take());
                 begin_op(&shared, Side::Reader);
                 let filled = reader.fill(&mut sock);
                 let met = match &filled {
@@ -1883,7 +1927,7 @@ fn read_until_stopped(
             Ok(Some(frame)) => {
                 let received_at_ms = now_ms();
                 #[cfg(test)]
-                if gate.is_some() {
+                {
                     let hook = lock(&shared.receipt_gate).take();
                     if let Some(hook) = hook {
                         let _ = hook.recv();
