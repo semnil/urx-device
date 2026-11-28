@@ -45,7 +45,8 @@ const DEPENDABOT_AT_HEAD = [commit(HEAD_SHA, "dependabot[bot]")];
 const has = (command) => !spawnSync(command, ["--version"], { encoding: "utf8" }).error;
 const toolsAvailable = has("bash") && has("jq");
 
-const TEXT = readFileSync(join(ROOT, WORKFLOW), "utf8");
+// A workflow checked out with `core.autocrlf` ends its lines with CRLF; the reads below expect LF.
+const TEXT = readFileSync(join(ROOT, WORKFLOW), "utf8").replace(/\r\n/g, "\n");
 const BLOCK = runBlock(TEXT, "UPDATED:");
 // The metadata step's own keys, up to the step after it.
 const METADATA_AT = TEXT.indexOf("- id: metadata");
