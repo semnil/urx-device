@@ -209,7 +209,7 @@ interface RateObservation {
  * cause of its own. The observation's release is always returned, and
  * reports its own failure instead of replacing an earlier one.
  */
-async function watchRate(context: OperationContext, fileRate: number, record: ImportRecord): Promise<RateObservation> {
+async function watchRate(context: OperationContext, fileRate: number, record: ImportRecord, unverified: boolean): Promise<RateObservation> {
   const watch = new RateWatch(context, fileRate, record);
   // An exception that carries no failure is an internal error.
   const failed = (error: unknown): true => {
@@ -248,7 +248,8 @@ async function watchRate(context: OperationContext, fileRate: number, record: Im
     await subscription.activate();
     context.guardWrites(watch);
     const device = await readSetting(context, "device.sample-rate", {});
-    if (device.value !== fileRate) {
+    // After an unsent write that can change the rate, the read decides nothing (O13); a received change still stops it.
+    if (device.value !== fileRate && !unverified) {
       watch.latch("precondition_failed");
     }
     return { ended: watch.stop !== undefined, release };
@@ -267,7 +268,9 @@ async function watchRate(context: OperationContext, fileRate: number, record: Im
  * request. A dry run that follows other unsent writes, such as a command
  * file's earlier lines, takes them as `options.pending` (O13): its steps'
  * conditions those writes can change are unverified, and its own steps are
- * added to it for what comes after.
+ * added to it for what comes after. Where those writes can change the rate,
+ * the rate read decides nothing and the first step reports `file_rate_matches`
+ * unverified; a rate change received during the preview still stops it.
  */
 export async function applyCurrent(
   context: OperationContext,
@@ -294,10 +297,14 @@ export async function applyCurrent(
 
 async function run(context: OperationContext, plan: CurrentPlan, results: StepResult[], dryRun: boolean, pending: PendingEffects): Promise<ApplyResult> {
   const record = new ImportRecord(context);
-  const rate = await watchRate(context, plan.fileRate, record);
+  const fileRate = dryRun ? [...pending.affectingFileRate()] : [];
+  const rate = await watchRate(context, plan.fileRate, record, fileRate.length > 0);
   let cleanup: string | null;
   try {
     if (!rate.ended) {
+      // The rate is one check for the whole import; its first step carries the condition.
+      const first = results[0];
+      if (first !== undefined && fileRate.length > 0) results[0] = { ...first, unverified: fileRate };
       await runSteps(context, plan, results, record, dryRun, pending);
     }
   } finally {
@@ -337,7 +344,8 @@ async function runSteps(
     try {
       if (dryRun) {
         const planned = await dryRunSettingAfter(context, pending.affecting(step), ...args);
-        results[index] = { ...step, planned: planned.planned, outcome: "not_sent", error: null, unverified: planned.unverified };
+        const before = (results[index] as StepResult).unverified;
+        results[index] = { ...step, planned: planned.planned, outcome: "not_sent", error: null, unverified: [...before, ...planned.unverified] };
         pending.add(step);
       } else {
         const written = await writeSetting(context, ...args);

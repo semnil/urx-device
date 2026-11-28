@@ -379,6 +379,22 @@ describe("CURRENT composition (K36, F18)", () => {
     expect([...pending.affecting({ setting: "bus.geq.gain", target: { bus: "mix-2", side: "right", band: "20" } })]).toEqual(["geq_limit_allows_gain"]);
     expect([...pending.affecting({ setting: "bus.fx.parameter", target: { bus: "fx-2", parameter: "reverb-time" } })]).toEqual(["revx_room_size"]);
     expect([...pending.affecting({ setting: "bus.fx.parameter", target: { bus: "fx-1", parameter: "reverb-time" } })]).toEqual([]);
+    // A Follow USB write that names no value may turn it On, which can change the rate a CURRENT import checks.
+    expect([...pending.affectingFileRate()]).toEqual(["file_rate_matches"]);
+    const rate = (write: { setting: string; requested?: unknown }) => {
+      const each = new PendingEffects();
+      each.add({ target: {}, ...write });
+      return [...each.affectingFileRate()];
+    };
+    expect(rate({ setting: "device.sample-rate", requested: 96000 })).toEqual(["file_rate_matches"]);
+    expect(rate({ setting: "device.follow-usb", requested: true })).toEqual(["file_rate_matches"]);
+    expect(rate({ setting: "device.follow-usb", requested: false })).toEqual([]);
+    expect(rate({ setting: "channel.fader", requested: 0 })).toEqual([]);
+    expect([...new PendingEffects().affectingFileRate()]).toEqual([]);
+    // A rate write leaves the GEQ steps' EQ Type check to the live read.
+    const rateOnly = new PendingEffects();
+    rateOnly.add({ setting: "device.sample-rate", target: {}, requested: 96000 });
+    expect([...rateOnly.affecting({ setting: "bus.geq.gain", target: { bus: "stereo", side: "left", band: "20" } })]).toEqual([]);
   });
 
   it("order each phase by target, every target's settings together (K36)", () => {
@@ -671,6 +687,62 @@ describe("CURRENT composition (K36, F18)", () => {
     const noRead = await apply(readFails);
     expect(noRead.error).toBe("internal_error");
     expect(readFails.calls.filter((c) => c.method.startsWith("set"))).toEqual([]);
+  });
+
+  it("leave the file's rate unverified on the first step after an unsent write that can change it, in a dry run (O13)", async () => {
+    const plan = planCurrent(synthesize("URX22"), "URX22");
+    const head = { ...plan, steps: plan.steps.filter((s) => s.planned !== null).slice(0, 3), omissions: [] };
+    const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
+    const rate = (value: string) => ({ kind: "numeric", address: { paramId: 766, x: "0", y: "0" }, value }) as const;
+    /** The lock read, then the rate read's reply (which may deliver a notification first). */
+    const apply = async (reply: (t: FakeTransport) => unknown, options: { readonly dryRun?: boolean; readonly pending?: PendingEffects }) => {
+      const t = new FakeTransport();
+      t.script("getNumeric", read("0"), reply(t));
+      const context = new OperationContext(t, "URX22");
+      const guard = await ConsoleLockGuard.open(context);
+      try {
+        return { result: await applyCurrent(context, head, { guard, ...options }), t };
+      } finally {
+        await guard.release();
+      }
+    };
+    const pendingOf = (write: { setting: string; requested?: unknown }) => {
+      const pending = new PendingEffects();
+      pending.add({ target: {}, ...write });
+      return pending;
+    };
+    const rateWrite = () => pendingOf({ setting: "device.sample-rate", requested: 96000 });
+    // The same reads, whether the device's rate matches the file's or not; nothing is decided by it.
+    for (const device of ["96000", "48000"]) {
+      const { result, t } = await apply(() => read(device), { dryRun: true, pending: rateWrite() });
+      expect(result.error, device).toBeNull();
+      expect(result.steps.map((s) => s.unverified.includes("file_rate_matches")), device).toEqual([true, false, false]);
+      expect(t.calls.map((c) => c.address.paramId).slice(0, 2), device).toEqual([895, 766]);
+      expect(t.calls.filter((c) => c.method.startsWith("set")), device).toEqual([]);
+    }
+    // A Follow USB write that turns it On can change the rate; one that turns it Off cannot.
+    expect((await apply(() => read("96000"), { dryRun: true, pending: pendingOf({ setting: "device.follow-usb", requested: true }) })).result.error).toBeNull();
+    expect((await apply(() => read("96000"), { dryRun: true, pending: pendingOf({ setting: "device.follow-usb", requested: false }) })).result.error).toBe(
+      "precondition_failed",
+    );
+    // Without such a write, and at execution, the read decides it.
+    expect((await apply(() => read("96000"), { dryRun: true })).result.error).toBe("precondition_failed");
+    expect((await apply(() => read("96000"), { pending: rateWrite() })).result.error).toBe("precondition_failed");
+    // A rate read the codec does not decode is a failure, and a rate change received during the preview still stops it (L5).
+    expect((await apply(() => read("32000"), { dryRun: true, pending: rateWrite() })).result.error).toBe("invalid_response");
+    for (const [note, code] of [
+      [rate("96000"), "precondition_failed"],
+      [rate("32000"), "invalid_response"],
+    ] as const) {
+      const notified = (t: FakeTransport) => ({
+        then(resolve: (value: unknown) => void) {
+          t.notify(note);
+          resolve(read("48000"));
+        },
+      });
+      const { result } = await apply(notified, { dryRun: true, pending: rateWrite() });
+      expect([result.error, ...result.steps.map((s) => s.outcome)], note.value).toEqual([code, "not_sent", "not_sent", "not_sent"]);
+    }
   });
 
   it("report the first cause that stopped the import, in a dry run and at execution", async () => {

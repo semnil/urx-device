@@ -7,10 +7,16 @@
 
 import type { UnverifiedCondition } from "../operations/results.js";
 
-/** A write that is planned and not sent: the setting and the target it names. */
+/**
+ * A write that is planned and not sent: the setting, the target it names, and
+ * the value it requests where an effect depends on it (a Follow USB write that
+ * requests Off cannot change the rate; one that names no value is taken as
+ * possibly On).
+ */
 export interface PlannedWrite {
   readonly setting: string;
   readonly target: object | null;
+  readonly requested?: unknown;
 }
 
 /**
@@ -19,7 +25,9 @@ export interface PlannedWrite {
  * Size; a Room Size write changes the Reverb Time conversion; an EQ Type
  * write changes the GEQ type; a Limit write changes that side's range, and a
  * Link write copies the Limit to the other side; a Follow USB write changes
- * Follow USB. The set only grows; a later step does not clear it.
+ * Follow USB; a sample-rate write, and a Follow USB write that can turn it On,
+ * change the rate a CURRENT import checks against its file (L3). The set only
+ * grows; a later step does not clear it.
  */
 export class PendingEffects {
   readonly #conditions = new Map<string, Set<UnverifiedCondition>>();
@@ -50,8 +58,12 @@ export class PendingEffects {
         this.#mark(`limit ${target.bus} left`, "geq_limit_allows_gain");
         this.#mark(`limit ${target.bus} right`, "geq_limit_allows_gain");
         break;
+      case "device.sample-rate":
+        this.#mark("rate", "file_rate_matches");
+        break;
       case "device.follow-usb":
         this.#mark("device", "follow_usb_off");
+        if (step.requested !== false) this.#mark("rate", "file_rate_matches");
         break;
     }
   }
@@ -68,5 +80,10 @@ export class PendingEffects {
             ? ["device"]
             : [];
     return new Set(keys.flatMap((key) => [...(this.#conditions.get(key) ?? [])]));
+  }
+
+  /** The conditions of a CURRENT import's check of its file's rate (L3) that a recorded write can change. */
+  affectingFileRate(): ReadonlySet<UnverifiedCondition> {
+    return new Set(this.#conditions.get("rate") ?? []);
   }
 }
