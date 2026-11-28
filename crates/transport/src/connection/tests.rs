@@ -1234,6 +1234,7 @@ fn scripted(end_before_write: Option<usize>) -> Scripted {
         shared: Arc::new(super::Shared {
             state: std::sync::Mutex::new(super::State::default()),
             link_end: std::sync::Mutex::new(None),
+            receiving: std::sync::Mutex::new(()),
             loss: std::sync::Mutex::new(None),
             // No reader runs beside a scripted write.
             ops: std::sync::Mutex::new(super::SocketOps::default()),
@@ -3783,6 +3784,36 @@ mod notifications {
         assert!(connection.adopt_notifications(second.ticket));
         assert!(connection.has_adopted_notifications(cutoff));
         assert_eq!(connection.notification_cutoff(), cutoff);
+    }
+
+    #[test]
+    fn a_notification_cutoff_counts_a_record_received_before_it_while_it_is_still_being_routed() {
+        let (port, push) = pushing_unit(Duration::ZERO);
+        let (connection, batches) = connect(port);
+        let _token = activate(&connection, &[p(1)]);
+        // The reader holds the next frame it takes out of the buffer, after giving it its receipt time.
+        let (release, wait) = mpsc::channel();
+        *crate::connection::lock(&connection.shared.receipt_gate) = Some(wait);
+        push.send(notify_param(1, 7)).unwrap();
+        super::wait_until(|| crate::connection::lock(&connection.shared.receipt_gate).is_none());
+        let connection = Arc::new(connection);
+        let taking = {
+            let connection = Arc::clone(&connection);
+            thread::spawn(move || connection.notification_cutoff())
+        };
+        // The cutoff waits for the frame the reader holds, so it cannot miss it.
+        thread::sleep(Duration::from_millis(100));
+        assert!(
+            !taking.is_finished(),
+            "the cutoff did not wait for the frame being routed"
+        );
+        release.send(()).unwrap();
+        let cutoff = taking.join().unwrap();
+        assert_eq!(cutoff, 1);
+        assert!(!connection.has_adopted_notifications(cutoff));
+        let batch = next(&batches);
+        assert!(connection.adopt_notifications(batch.ticket));
+        assert!(connection.has_adopted_notifications(cutoff));
     }
 
     #[test]
