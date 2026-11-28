@@ -316,8 +316,18 @@ it("goes on to the deciding step after a failed metadata step, and hands it the 
   expect(TEXT).toContain("METADATA_OUTCOME: ${{ steps.metadata.outcome }}");
 });
 
-it("runs the jobs for one pull request one at a time", () => {
-  expect(TEXT).toContain("group: dependabot-auto-merge-${{ github.event.pull_request.number || github.run_id }}");
+// The job's `concurrency:` keys, up to `steps:`.
+const CONCURRENCY_AT = TEXT.indexOf("    concurrency:\n");
+const CONCURRENCY = TEXT.slice(CONCURRENCY_AT, TEXT.indexOf("\n    steps:", CONCURRENCY_AT));
+
+it("runs the jobs for one pull request one at a time, and cancels none that waits", () => {
+  expect(CONCURRENCY_AT).toBeGreaterThan(0);
+  expect(CONCURRENCY).toContain(
+    "group: dependabot-auto-merge-${{ github.event.pull_request.number || github.run_id }}",
+  );
+  // The default queue keeps one waiting job and cancels it when another arrives.
+  expect(CONCURRENCY).toMatch(/^\s+queue: max$/m);
+  expect(CONCURRENCY).not.toContain("cancel-in-progress");
 });
 
 describe.skipIf(!toolsAvailable)("a failed metadata step", () => {
