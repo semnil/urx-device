@@ -836,8 +836,12 @@ impl Connection {
     ///
     /// A record whose frame the reader has taken out of the buffer is counted
     /// once it is queued: the cutoff waits for the frame the reader is
-    /// routing, never for input. Not to be called from a receipt observer,
-    /// which runs while that frame is routed.
+    /// routing, never for input. Routing that frame can run the receipt
+    /// observer and wait for a write's send gate (`submit_gated`), so the
+    /// caller holds none of the locks either of them takes, and never calls
+    /// this from them. A timer that guards its state with such a lock takes
+    /// the cutoff first, then locks the state and checks again whether its
+    /// deadline still holds.
     pub fn notification_cutoff(&self) -> u64 {
         let _receiving = lock(&self.shared.receiving);
         self.shared
