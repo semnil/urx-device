@@ -3578,7 +3578,7 @@ mod notifications {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Arc, Mutex, OnceLock, Weak};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     fn param(param_id: u32) -> ParameterAddress {
         ParameterAddress {
@@ -3749,6 +3749,40 @@ mod notifications {
             !connection.adopt_notifications(first.ticket),
             "a stale ticket"
         );
+    }
+
+    #[test]
+    fn a_notification_cutoff_counts_every_queued_record_until_its_batches_are_acknowledged() {
+        let (port, push) = pushing_unit(Duration::ZERO);
+        let (connection, batches) = connect(port);
+        let _token = activate(&connection, &[p(1)]);
+        assert_eq!(connection.notification_cutoff(), 0);
+        assert!(connection.has_adopted_notifications(0));
+        push.send(notify_param(1, 1)).unwrap();
+        let first = next(&batches);
+        // Received while the first batch is in delivery: queued, not delivered.
+        push.send(notify_param(1, 2)).unwrap();
+        push.send(notify_param(9, 0)).unwrap();
+        push.send(notify_param(1, 3)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while connection.notification_cutoff() < 3 {
+            assert!(Instant::now() < deadline, "the records were not queued");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let cutoff = connection.notification_cutoff();
+        assert_eq!(cutoff, 3, "an unowned address is not queued");
+        assert!(!connection.has_adopted_notifications(1));
+        assert!(connection.adopt_notifications(first.ticket));
+        assert!(connection.has_adopted_notifications(1));
+        assert!(
+            !connection.has_adopted_notifications(cutoff),
+            "the records after the first batch are still waiting"
+        );
+        let second = next(&batches);
+        assert_eq!(second.records.len(), 2);
+        assert!(connection.adopt_notifications(second.ticket));
+        assert!(connection.has_adopted_notifications(cutoff));
+        assert_eq!(connection.notification_cutoff(), cutoff);
     }
 
     #[test]

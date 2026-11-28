@@ -818,6 +818,30 @@ impl Connection {
         let _ = self.events.send(Event::Wake);
     }
 
+    /// The notification records this connection has queued so far, those
+    /// already acknowledged included: a receive cutoff, as a reply received
+    /// now carries (K12). An application that compares it with
+    /// [`Connection::has_adopted_notifications`] learns when every record
+    /// received before this moment has been acknowledged, whatever batches
+    /// they were delivered in. Zero on a connection opened without
+    /// notifications.
+    pub fn notification_cutoff(&self) -> u64 {
+        self.shared
+            .notifications
+            .as_ref()
+            .map_or(0, |queue| lock(queue).accepted())
+    }
+
+    /// Whether every notification record queued before `cutoff` (from
+    /// [`Connection::notification_cutoff`]) has been acknowledged. Always
+    /// true on a connection opened without notifications.
+    pub fn has_adopted_notifications(&self, cutoff: u64) -> bool {
+        self.shared
+            .notifications
+            .as_ref()
+            .is_none_or(|queue| lock(queue).has_adopted(cutoff))
+    }
+
     /// Acknowledges the notification batch `ticket` once its records are
     /// adopted, releasing their budget and the next batch. A stale or
     /// repeated ticket changes nothing and returns false.
