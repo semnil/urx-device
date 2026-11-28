@@ -7,6 +7,7 @@ import { settingDefinitions, type SettingDefinitionBase, type SettingId } from "
 import type { UrxfChunk, UrxfFile } from "../src/catalog/urxf.js";
 import { applyCurrent } from "../src/composition/apply.js";
 import { EXCLUDED, PHASES } from "../src/composition/coverage.js";
+import { PendingEffects } from "../src/composition/effects.js";
 import { PLAN_ITEM_LIMIT, planCurrent } from "../src/composition/plan.js";
 import { targetsOf } from "../src/composition/targets.js";
 import { ConsoleLockGuard } from "../src/operations/console-lock.js";
@@ -326,6 +327,76 @@ describe("CURRENT composition (K36, F18)", () => {
     }
   });
 
+  it("take a caller's earlier unsent writes in a dry run, and add the import's own to them (O13)", async () => {
+    for (const model of models) {
+      // STEREO's GEQ bank is the file's; the file writes no EQ Type before STEREO's GEQ steps.
+      const plan = planCurrent(synthesize(model, { "497:0": 2 }), model);
+      // The lock off, the file's rate, FX 1 and FX 2 holding the file's effects, and STEREO on Flex12GEQ.
+      class Unit extends FakeTransport {
+        override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
+          const value = ({ 895: "0", 766: "48000", 679: "0", 683: "768", 497: "2" } as Record<number, string>)[address.paramId] ?? "0";
+          this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
+          return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
+        }
+      }
+      const preview = async (pending?: PendingEffects) => {
+        const unit = new Unit();
+        const context = new OperationContext(unit, model);
+        const guard = await ConsoleLockGuard.open(context);
+        const result = await applyCurrent(context, plan, { guard, dryRun: true, pending });
+        await guard.release();
+        expect(result.error, model).toBeNull();
+        expect(unit.calls.filter((c) => c.method.startsWith("set")), model).toEqual([]);
+        return result.steps.filter((s) => s.setting.startsWith("bus.geq.") && (s.target as { bus: string }).bus === "stereo");
+      };
+      // Alone, STEREO's GEQ steps check the EQ Type the device holds.
+      const alone = await preview();
+      expect(alone.length, model).toBeGreaterThan(0);
+      expect(alone.some((s) => s.unverified.includes("geq_type_selected")), model).toBe(false);
+      // After a command file's earlier line set STEREO's EQ Type and sent nothing, that check is unverified.
+      const pending = new PendingEffects();
+      pending.add({ setting: "bus.eq.type", target: { bus: "stereo" } });
+      const after = await preview(pending);
+      expect(after.length, model).toBe(alone.length);
+      expect(after.every((s) => s.unverified.includes("geq_type_selected")), model).toBe(true);
+      // The import's own FX type writes are now the caller's too: a later line's FX parameter is unverified.
+      expect([...pending.affecting({ setting: "bus.fx.parameter", target: { bus: "fx-1", effect: "rev-x-hall", parameter: "decay" } })], model).toEqual(
+        expect.arrayContaining(["fx_type_matches"]),
+      );
+      // A write nothing recorded affects stays verified.
+      expect([...pending.affecting({ setting: "channel.fader", target: { channel: 1 } })], model).toEqual([]);
+    }
+  });
+
+  it("record each write's effects, and nothing for a write without one (O13, K40)", () => {
+    const pending = new PendingEffects();
+    expect([...pending.affecting({ setting: "bus.fx.parameter", target: { bus: "fx-1" } })]).toEqual([]);
+    pending.add({ setting: "channel.fader", target: { channel: 1 } });
+    pending.add({ setting: "device.follow-usb", target: {} });
+    pending.add({ setting: "bus.geq.link", target: { bus: "mix-2" } });
+    pending.add({ setting: "bus.fx.parameter", target: { bus: "fx-2", parameter: "room-size" } });
+    expect([...pending.affecting({ setting: "device.sample-rate", target: null })]).toEqual(["follow_usb_off"]);
+    expect([...pending.affecting({ setting: "bus.geq.gain", target: { bus: "mix-2", side: "right", band: "20" } })]).toEqual(["geq_limit_allows_gain"]);
+    expect([...pending.affecting({ setting: "bus.fx.parameter", target: { bus: "fx-2", parameter: "reverb-time" } })]).toEqual(["revx_room_size"]);
+    expect([...pending.affecting({ setting: "bus.fx.parameter", target: { bus: "fx-1", parameter: "reverb-time" } })]).toEqual([]);
+    // A Follow USB write that names no value may turn it On, which can change the rate a CURRENT import checks.
+    expect([...pending.affectingFileRate()]).toEqual(["file_rate_matches"]);
+    const rate = (write: { setting: string; requested?: unknown }) => {
+      const each = new PendingEffects();
+      each.add({ target: {}, ...write });
+      return [...each.affectingFileRate()];
+    };
+    expect(rate({ setting: "device.sample-rate", requested: 96000 })).toEqual(["file_rate_matches"]);
+    expect(rate({ setting: "device.follow-usb", requested: true })).toEqual(["file_rate_matches"]);
+    expect(rate({ setting: "device.follow-usb", requested: false })).toEqual([]);
+    expect(rate({ setting: "channel.fader", requested: 0 })).toEqual([]);
+    expect([...new PendingEffects().affectingFileRate()]).toEqual([]);
+    // A rate write leaves the GEQ steps' EQ Type check to the live read.
+    const rateOnly = new PendingEffects();
+    rateOnly.add({ setting: "device.sample-rate", target: {}, requested: 96000 });
+    expect([...rateOnly.affecting({ setting: "bus.geq.gain", target: { bus: "stereo", side: "left", band: "20" } })]).toEqual([]);
+  });
+
   it("order each phase by target, every target's settings together (K36)", () => {
     for (const model of models) {
       const plan = planCurrent(synthesize(model, { "497:0": 2, "590:0": 2 }), model);
@@ -616,6 +687,62 @@ describe("CURRENT composition (K36, F18)", () => {
     const noRead = await apply(readFails);
     expect(noRead.error).toBe("internal_error");
     expect(readFails.calls.filter((c) => c.method.startsWith("set"))).toEqual([]);
+  });
+
+  it("leave the file's rate unverified on the first step after an unsent write that can change it, in a dry run (O13)", async () => {
+    const plan = planCurrent(synthesize("URX22"), "URX22");
+    const head = { ...plan, steps: plan.steps.filter((s) => s.planned !== null).slice(0, 3), omissions: [] };
+    const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
+    const rate = (value: string) => ({ kind: "numeric", address: { paramId: 766, x: "0", y: "0" }, value }) as const;
+    /** The lock read, then the rate read's reply (which may deliver a notification first). */
+    const apply = async (reply: (t: FakeTransport) => unknown, options: { readonly dryRun?: boolean; readonly pending?: PendingEffects }) => {
+      const t = new FakeTransport();
+      t.script("getNumeric", read("0"), reply(t));
+      const context = new OperationContext(t, "URX22");
+      const guard = await ConsoleLockGuard.open(context);
+      try {
+        return { result: await applyCurrent(context, head, { guard, ...options }), t };
+      } finally {
+        await guard.release();
+      }
+    };
+    const pendingOf = (write: { setting: string; requested?: unknown }) => {
+      const pending = new PendingEffects();
+      pending.add({ target: {}, ...write });
+      return pending;
+    };
+    const rateWrite = () => pendingOf({ setting: "device.sample-rate", requested: 96000 });
+    // The same reads, whether the device's rate matches the file's or not; nothing is decided by it.
+    for (const device of ["96000", "48000"]) {
+      const { result, t } = await apply(() => read(device), { dryRun: true, pending: rateWrite() });
+      expect(result.error, device).toBeNull();
+      expect(result.steps.map((s) => s.unverified.includes("file_rate_matches")), device).toEqual([true, false, false]);
+      expect(t.calls.map((c) => c.address.paramId).slice(0, 2), device).toEqual([895, 766]);
+      expect(t.calls.filter((c) => c.method.startsWith("set")), device).toEqual([]);
+    }
+    // A Follow USB write that turns it On can change the rate; one that turns it Off cannot.
+    expect((await apply(() => read("96000"), { dryRun: true, pending: pendingOf({ setting: "device.follow-usb", requested: true }) })).result.error).toBeNull();
+    expect((await apply(() => read("96000"), { dryRun: true, pending: pendingOf({ setting: "device.follow-usb", requested: false }) })).result.error).toBe(
+      "precondition_failed",
+    );
+    // Without such a write, and at execution, the read decides it.
+    expect((await apply(() => read("96000"), { dryRun: true })).result.error).toBe("precondition_failed");
+    expect((await apply(() => read("96000"), { pending: rateWrite() })).result.error).toBe("precondition_failed");
+    // A rate read the codec does not decode is a failure, and a rate change received during the preview still stops it (L5).
+    expect((await apply(() => read("32000"), { dryRun: true, pending: rateWrite() })).result.error).toBe("invalid_response");
+    for (const [note, code] of [
+      [rate("96000"), "precondition_failed"],
+      [rate("32000"), "invalid_response"],
+    ] as const) {
+      const notified = (t: FakeTransport) => ({
+        then(resolve: (value: unknown) => void) {
+          t.notify(note);
+          resolve(read("48000"));
+        },
+      });
+      const { result } = await apply(notified, { dryRun: true, pending: rateWrite() });
+      expect([result.error, ...result.steps.map((s) => s.outcome)], note.value).toEqual([code, "not_sent", "not_sent", "not_sent"]);
+    }
   });
 
   it("report the first cause that stopped the import, in a dry run and at execution", async () => {
