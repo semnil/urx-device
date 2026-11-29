@@ -127,6 +127,30 @@ describe("the K36 order and the settings the unit drives, public from ./operatio
     }
   });
 
+  it("order any of the plan's writes as the plan does, whichever others are given and in whatever order (K36)", () => {
+    // A target's kind as K36 ranks it: a send route, a jack, a channel, a source, a bus, an output, a track.
+    const kindOf = (target: object) => ["destination", "input", "channel", "source", "bus", "output", "track"].find((name) => name in target) ?? "device";
+    for (const model of models) {
+      const steps = planCurrent(synthesize(model), model).steps;
+      // Each setting's last write, and each pair of them in one phase whose targets are of different kinds.
+      const last = [...new Map(steps.map((step) => [step.setting, step])).values()];
+      let pairs = 0;
+      for (const [index, a] of last.entries()) {
+        for (const b of last.slice(index + 1)) {
+          if (a.phase !== b.phase || a.phase === 6 || kindOf(a.target) === kindOf(b.target)) continue;
+          const planned = steps.indexOf(a) < steps.indexOf(b) ? [a, b] : [b, a];
+          pairs += 1;
+          expect(k36Order([a, b], (step) => step.requested), `${model} ${a.setting} ${b.setting}`).toEqual(planned);
+          expect(k36Order([b, a], (step) => step.requested), `${model} ${b.setting} ${a.setting}`).toEqual(planned);
+        }
+      }
+      expect(pairs, model).toBeGreaterThan(50);
+      // The STREAMING delay and the phones levels alone, without the settings before them in their phase.
+      const delays = steps.filter((step) => step.setting.startsWith("bus.delay.") || (step.setting === "output.level" && /^phones-/.test((step.target as { output: string }).output)));
+      expect(k36Order([...delays].reverse(), (step) => step.requested), model).toEqual(delays);
+    }
+  });
+
   it("send a jack's Off switches before its On switches, Off where no value is given, and a setting no phase lists last", () => {
     const items = [
       { setting: "input.gain" as SettingId, target: { input: 1 }, on: undefined },

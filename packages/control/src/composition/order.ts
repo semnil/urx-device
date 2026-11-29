@@ -10,7 +10,7 @@ import { INSERT_FX_PARAMETER_RULES, PITCH_CLASSES } from "../catalog/insert-fx.j
 import { SOURCE_TOKENS } from "../catalog/inputs.js";
 import { OUTPUT_TOKENS } from "../catalog/output-routing.js";
 import type { FxParameterRule, InsertEffectRule, ValueRule } from "../catalog/rules.js";
-import type { SettingId } from "../catalog/settings.js";
+import { settingDefinitions, type SettingId } from "../catalog/settings.js";
 import { PHASES } from "./coverage.js";
 
 /** A setting's K36 phase number and its place in the phase; a setting no phase lists comes after every phase. */
@@ -41,6 +41,48 @@ function entityOf(target: object): { kind: string; position: number } {
   return { kind: "device", position: 0 };
 }
 
+/** The kind of target a setting's target syntax names, as `entityOf` names its targets' kind. */
+function kindOfSetting(setting: string): string {
+  const syntax = (settingDefinitions as Readonly<Record<string, { readonly rule?: { readonly target?: string } } | undefined>>)[setting]?.rule?.target;
+  switch (syntax) {
+    case "input":
+    case "source":
+    case "send":
+    case "track":
+      return syntax;
+    case "channel":
+    case "channel-band":
+    case "channel-side":
+    case "pair":
+      return "channel";
+    case "bus":
+    case "bus-side":
+    case "bus-band":
+    case "bus-side-band":
+    case "fx-parameter":
+      return "bus";
+    case "output":
+    case "output-side":
+      return "output";
+    case "insert-parameter":
+      return setting.startsWith("bus.") ? "bus" : "channel";
+    default:
+      return "device";
+  }
+}
+
+/** Per phase, each target kind's rank: the order the kinds first appear in the phase's settings, whichever items are ordered. */
+const KIND_RANKS: ReadonlyMap<number, ReadonlyMap<string, number>> = new Map(
+  PHASES.map(({ phase, settings }) => {
+    const ranks = new Map<string, number>();
+    for (const setting of settings) {
+      const kind = kindOfSetting(setting);
+      if (!ranks.has(kind)) ranks.set(kind, ranks.size);
+    }
+    return [phase, ranks] as const;
+  }),
+);
+
 /** The phase of the Insert-FX settings, which K36 orders setting by setting. */
 const INSERT_PHASE = 6;
 /** The phase of the output EQ settings, whose sided GEQ settings go left, then right. */
@@ -50,8 +92,9 @@ const JACK_PHASE = 3;
 
 /**
  * `items` in K36 order: phase by phase. Within a phase, its targets in
- * their canonical order (target kinds as they first appear in the phase,
- * targets of a kind as the catalog orders them: channels by C12 number,
+ * their canonical order (target kinds as they first appear among the
+ * phase's settings, whichever of them `items` holds; targets of a kind as
+ * the catalog orders them: channels by C12 number,
  * buses STEREO, MIX 1/2, FX 1/2, STREAMING, MONITOR 1/2, outputs in their
  * published order, jacks and tracks ascending), each target's settings in
  * the phase's order. Phase 6 is the exception: every Insert-FX type, then
@@ -65,7 +108,6 @@ const JACK_PHASE = 3;
  */
 export function k36Order<T extends { readonly setting: SettingId; readonly target: object }>(items: readonly T[], requested: (item: T) => unknown = () => undefined): T[] {
   const placed = items.map((item, index) => ({ item, index, ...phaseOf(item.setting) })).sort((a, b) => a.phase - b.phase || a.place - b.place || a.index - b.index);
-  const kinds = new Map<number, Map<string, number>>();
   const rank = (phase: number, item: T) => {
     if (phase === GEQ_PHASE) {
       const side = (item.target as { side?: string }).side;
@@ -81,13 +123,10 @@ export function k36Order<T extends { readonly setting: SettingId; readonly targe
       return { item, phase, entity: 0, rank: 0, order };
     }
     const { kind, position } = entityOf(item.target);
-    let seen = kinds.get(phase);
-    if (seen === undefined) {
-      seen = new Map();
-      kinds.set(phase, seen);
-    }
-    if (!seen.has(kind)) seen.set(kind, seen.size);
-    return { item, phase, entity: (seen.get(kind) as number) * 100_000 + position, rank: rank(phase, item), order };
+    const ranks = KIND_RANKS.get(phase);
+    // A target of a kind none of the phase's settings names comes after the kinds they name.
+    const kindRank = ranks?.get(kind) ?? ranks?.size ?? 0;
+    return { item, phase, entity: kindRank * 100_000 + position, rank: rank(phase, item), order };
   });
   keyed.sort((a, b) => a.phase - b.phase || a.entity - b.entity || a.rank - b.rank || a.order - b.order);
   return keyed.map(({ item }) => item);
