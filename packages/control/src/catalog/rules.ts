@@ -155,6 +155,22 @@ export interface NumericSetRule {
   readonly values: readonly number[];
 }
 
+/**
+ * The LCD's selected stereo channel and side (F13-L): raw an integer 0…`max`.
+ * `base` + 2p (left) and `base` + 2p + 1 (right) name the model's fixed
+ * stereo channel at position p, read as `channel-N-left` / `channel-N-right`
+ * with N its first channel number (C12); every other raw in the domain reads
+ * `unmapped`. A write names a fixed stereo channel and side: a mono channel is
+ * unsupported, and `unmapped`, a channel number the model lacks or any other
+ * value is invalid.
+ */
+export interface StereoSelectionRule {
+  readonly kind: "stereo-selection";
+  readonly max: number;
+  readonly base: number;
+  readonly unmapped: string;
+}
+
 /** An integer flag: raw 0 is false and any other integer true (F12-I). */
 export interface FlagRule {
   readonly kind: "flag";
@@ -170,7 +186,8 @@ export type ValueRule =
   | TextIndexRule
   | PortChoiceRule
   | NameRule
-  | SelectorRule;
+  | SelectorRule
+  | StereoSelectionRule;
 
 /** A value rule per channel kind, for a setting whose choices differ by kind. */
 export interface ByKindRule {

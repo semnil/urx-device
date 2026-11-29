@@ -162,6 +162,7 @@ export const EXCLUDED: Readonly<Partial<Record<SettingId, OmissionReason>>> = {
   "integration.active": "excluded_by_scope",
   "integration.post-fader-source": "excluded_by_scope",
   "panel.sends-target": "excluded_by_scope",
+  "panel.stereo-selection": "excluded_by_scope",
   "scene.current": "excluded_by_scope",
   "scene.cursor": "excluded_by_scope",
   "recorder.state": "excluded_by_scope",

@@ -1,7 +1,8 @@
 // Knob assignments and bank (F12-K), software-integration state and Post
-// Fader Send source (F12-I) and the panel SEND display target (F13-S). The
-// LCD stereo selection (F13-L) awaits panel channel/side hardware evidence
-// and has no rule.
+// Fader Send source (F12-I), the panel SEND display target (F13-S) and the
+// LCD's fixed stereo channel and side selection (F13-L). The stereo
+// selection's mapping was read on URX22 and URX44V; URX44 is taken to behave
+// as URX44V, unconfirmed there.
 
 import { BUS_TOKENS } from "./buses.js";
 import { frozen } from "./frozen.js";
@@ -65,4 +66,14 @@ export const INTEGRATION_RULES = frozen({
       ],
     },
   },
-} as const satisfies { "integration.active": DeviceSettingRule; "integration.post-fader-source": BusSettingRule; "panel.sends-target": DeviceSettingRule });
+  "panel.stereo-selection": {
+    target: "device",
+    address: { paramId: 762, y: 0 },
+    value: { kind: "stereo-selection", max: 65535, base: 256, unmapped: "unmapped" },
+  },
+} as const satisfies {
+  "integration.active": DeviceSettingRule;
+  "integration.post-fader-source": BusSettingRule;
+  "panel.sends-target": DeviceSettingRule;
+  "panel.stereo-selection": DeviceSettingRule;
+});

@@ -2,8 +2,9 @@
 // checks and conversions come from the rule, not a restatement of it. Each
 // handler reads or writes its one resolved address once.
 
-import { channelIndex } from "../catalog/channels.js";
+import { channelIndex, STEREO_CHANNELS } from "../catalog/channels.js";
 import { NAME_MAX_CODE_POINTS } from "../catalog/channels.js";
+import { isModel } from "../catalog/models.js";
 import { decodeInteger, decodeSwitch, encodeSwitch, nearestStopIndexExact, planOnGridExact } from "../catalog/codecs.js";
 import {
   add,
@@ -213,7 +214,7 @@ function portChoiceCodec(rule: PortChoiceRule, model: string): Codec {
   };
 }
 
-/** The codec of `rule` on `model` (only a port choice depends on the model). */
+/** The codec of `rule` on `model` (a port choice, a selector's model-listed choices and the stereo selection depend on the model). */
 export function codecOf(rule: ValueRule, model = ""): Codec {
   switch (rule.kind) {
     case "flag":
@@ -253,6 +254,34 @@ export function codecOf(rule: ValueRule, model = ""): Codec {
             return { planned: value, raw: choice.raw };
           }
           return known.includes(value as string) ? "unsupported" : undefined;
+        },
+      };
+    }
+    case "stereo-selection": {
+      // The model's fixed stereo channels in position order, by first channel number (C12).
+      const stereo = isModel(model) ? STEREO_CHANNELS[model] : [];
+      return {
+        text: false,
+        decode: (raw) => {
+          // An integer in the packed domain, compared as read: no signed reinterpretation or bit masking.
+          if (!/^(0|[1-9][0-9]*)$/.test(raw) || Number(raw) > rule.max) {
+            return undefined;
+          }
+          const index = Number(raw) - rule.base;
+          const channel = index >= 0 && index < 2 * stereo.length ? stereo[Math.floor(index / 2)] : undefined;
+          return channel === undefined ? rule.unmapped : `channel-${channel}-${index % 2 === 0 ? "left" : "right"}`;
+        },
+        plan: (value) => {
+          const match = typeof value === "string" ? /^channel-([1-9][0-9]*)-(left|right)$/.exec(value) : null;
+          const channel = match === null || !isModel(model) ? undefined : channelIndex(model, Number(match[1]));
+          // A channel number the model lacks (a second member of a stereo channel included) is invalid; a mono one unsupported.
+          if (match === null || channel === undefined) {
+            return undefined;
+          }
+          if (channel.kind !== "stereo") {
+            return "unsupported";
+          }
+          return { planned: value, raw: `${rule.base + 2 * channel.index + (match[2] === "right" ? 1 : 0)}` };
         },
       };
     }
@@ -995,16 +1024,16 @@ export function outputRuleSetting<V>(rule: OutputSettingRule) {
  * or dry-run reads each applicable one in order first, stopping at the first
  * that does not allow it; the connection-free preview refuses such a setting.
  */
-export function deviceRuleSetting<V>(rule: DeviceSettingRule) {
-  const codec = codecOf(rule.value);
+export function deviceRuleSetting<V, I = V>(rule: DeviceSettingRule) {
   const resolve = (model: string, target: unknown) => {
     const known = modelOf(model);
     targetOf<object>(target, []);
+    // The model's codec: a value rule may map raw values per model (the LCD's stereo selection).
     return rule.models === undefined || rule.models.includes(known)
-      ? { at: address(rule.address.paramId, rule.address.y), codec }
+      ? { at: address(rule.address.paramId, rule.address.y), codec: codecOf(rule.value, known) }
       : refuse("unsupported_operation");
   };
-  const base = handler<V>(resolve);
+  const base = handler<V, I>(resolve);
   const checks = rule.writePrerequisites;
   if (checks === undefined) {
     return base;
@@ -1031,35 +1060,35 @@ export function deviceRuleSetting<V>(rule: DeviceSettingRule) {
       }
     }
   };
-  const planned = (model: string, target: unknown, requested: V) => {
-    const { at } = resolve(model, target);
+  const planned = (model: string, target: unknown, requested: I) => {
+    const { at, codec } = resolve(model, target);
     const result = codec.plan(requested);
     return result === undefined || result === "unsupported"
       ? refuse(result === "unsupported" ? "unsupported_operation" : "invalid_input")
-      : { at, raw: result.raw as I64Text, planned: result.planned as V };
+      : { at, raw: result.raw as I64Text, planned: result.planned as I };
   };
   return {
     // The base handler's read, check and traffic-free locate (a file value reads like a device one).
     ...base,
     /** A connection-free plan where `model` has no applicable prerequisite; refused where the plan needs device state. */
-    plan(model: string, target: unknown, requested: V): WritePlan<V> {
+    plan(model: string, target: unknown, requested: I): WritePlan<I> {
       requested = canonicalRequest(requested);
       const { planned: p } = planned(model, target, requested);
       return applicable(model).length === 0 ? { requested: canonicalRequest(requested), planned: p } : refuse("invalid_input");
     },
     /** The static checks alone: model, target and value; the prerequisites are read by the operation. */
-    validate(model: string, target: unknown, requested: V): void {
+    validate(model: string, target: unknown, requested: I): void {
       requested = canonicalRequest(requested);
       planned(model, target, requested);
     },
-    dryRun: dryRunOf<V>(async (context, target, requested, affected) => {
+    dryRun: dryRunOf<I>(async (context, target, requested, affected) => {
       requested = canonicalRequest(requested);
       const { planned: p } = planned(context.model, target, requested);
       const unverified: UnverifiedCondition[] = [];
       await prepare(context, affected, unverified);
       return { requested: canonicalRequest(requested), planned: p, unverified };
     }),
-    async write(context: OperationContext, target: unknown, requested: V): Promise<WriteResult<V>> {
+    async write(context: OperationContext, target: unknown, requested: I): Promise<WriteResult<I>> {
       requested = canonicalRequest(requested);
       const { at, raw, planned: p } = planned(context.model, target, requested);
       await prepare(context);
