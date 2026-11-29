@@ -19,7 +19,7 @@ import {
   type ReadArgs,
   type WriteArgs,
 } from "../src/operations/registry.js";
-import type { UnverifiedCondition } from "../src/operations/results.js";
+import type { AffectedConditions } from "../src/operations/results.js";
 import { FakeTransport } from "./fake-transport.js";
 
 const accepted = { kind: "success", value: null, evidence: { state: "accepted" } };
@@ -339,7 +339,7 @@ describe("Insert-FX effect parameters (F06-P-A)", () => {
   });
 
   it("leave an affected check unverified after unsent writes, still reading every selector, and fail an unaffected one (O13)", async () => {
-    const run = async (values: Record<string, unknown>, affected: UnverifiedCondition[]) => {
+    const run = async (values: Record<string, unknown>, affected: (AffectedConditions extends ReadonlySet<infer E> ? E : never)[]) => {
       const unit = new Unit(values);
       const result = await dryRunSettingAfter(
         new OperationContext(unit, "URX44V"),
@@ -354,14 +354,31 @@ describe("Insert-FX effect parameters (F06-P-A)", () => {
     const all = ["get 671:0", "get 578:0", "get 671:2"];
     // The target's own selector holds none now, but an earlier write can change it.
     expect(await run({ "671:0": NONE }, ["insert_type_matches"])).toEqual({ result: { planned: -6, unverified: ["insert_type_matches"] }, trace: all });
-    // Another holder conflicts now, but an earlier write can change it.
-    expect(await run({ "671:0": RAW["compander-h"], "578:0": RAW["multi-band-comp"] }, ["insert_layout_compatible"])).toEqual({
+    // Another holder conflicts now, but an earlier write can change it (the set names it).
+    expect(await run({ "671:0": RAW["compander-h"], "578:0": RAW["multi-band-comp"] }, ["insert_layout_compatible", "insert-holder output stereo"])).toEqual({
       result: { planned: -6, unverified: ["insert_layout_compatible"] },
       trace: all,
     });
-    expect(await run({ "671:0": RAW["multi-band-comp"], "578:0": RAW["multi-band-comp"] }, ["insert_type_matches", "insert_layout_compatible"])).toEqual({
-      result: { planned: -6, unverified: ["insert_type_matches", "insert_layout_compatible"] },
+    expect(
+      await run({ "671:0": RAW["multi-band-comp"], "578:0": RAW["multi-band-comp"] }, [
+        "insert_type_matches",
+        "insert_layout_compatible",
+        "insert-holder output mix-1",
+        "insert-holder output stereo",
+      ]),
+    ).toEqual({ result: { planned: -6, unverified: ["insert_type_matches", "insert_layout_compatible"] }, trace: all });
+    expect(await run({ "671:0": RAW["compander-h"], "671:2": RAW["multi-band-comp"] }, ["insert_layout_compatible", "insert-holder output *"])).toEqual({
+      result: { planned: -6, unverified: ["insert_layout_compatible"] },
       trace: all,
+    });
+    // A conflict at a holder the set does not name still fails: none named, or another one named.
+    expect(await run({ "671:0": RAW["compander-h"], "578:0": RAW["multi-band-comp"] }, ["insert_layout_compatible"])).toEqual({
+      result: { code: "precondition_failed" },
+      trace: ["get 671:0", "get 578:0"],
+    });
+    expect(await run({ "671:0": RAW["compander-h"], "578:0": RAW["multi-band-comp"] }, ["insert_layout_compatible", "insert-holder output mix-2"])).toEqual({
+      result: { code: "precondition_failed" },
+      trace: ["get 671:0", "get 578:0"],
     });
     // An affected check that holds now is still unverified; an unaffected mismatch still fails.
     expect(await run({ "671:0": RAW["compander-h"] }, ["insert_layout_compatible"])).toEqual({
@@ -392,13 +409,21 @@ describe("Insert-FX effect parameters (F06-P-A)", () => {
         pending.add({ setting: "bus.insert-fx.type", target: { bus: changed } });
         const step = { setting: "bus.insert-fx.parameter", target: { bus: target, effect: "compander-h", parameter: "gain" } };
         const affected = pending.affecting(step);
-        expect([...affected], `${target} after ${changed}`).toEqual(["insert_layout_compatible"]);
+        expect([...affected], `${target} after ${changed}`).toEqual(["insert_layout_compatible", `insert-holder output ${changed}`]);
+        // The set as PendingEffects gives it, and copies of it: the holders it names are its elements.
+        const forms = [affected, new Set(affected), structuredClone(affected), new Set([...affected].reverse())];
         const run = async (conflicting: readonly string[]) => {
+          const results = new Set<string>();
+          for (const form of forms) results.add(await runWith(form, conflicting));
+          expect(results.size, `${model} ${target} after ${changed} ${conflicting.join(",")}`).toBe(1);
+          return [...results][0];
+        };
+        const runWith = async (form: AffectedConditions, conflicting: readonly string[]) => {
           const unit = new Unit({
             [SELECTOR[target]]: RAW["compander-h"],
             ...Object.fromEntries(conflicting.map((bus) => [SELECTOR[bus as (typeof BUSES)[number]], RAW["multi-band-comp"]])),
           });
-          const result = await dryRunSettingAfter(new OperationContext(unit, model), affected, ...([step.setting, step.target, -6] as unknown as WriteArgs)).then(
+          const result = await dryRunSettingAfter(new OperationContext(unit, model), form, ...([step.setting, step.target, -6] as unknown as WriteArgs)).then(
             (plan) => `planned ${plan.planned} ${plan.unverified.join(",")}`,
             (error: unknown) => `${operationFailureOf(error)?.code}`,
           );
@@ -422,11 +447,13 @@ describe("Insert-FX effect parameters (F06-P-A)", () => {
   });
 
   it("mark a holder's type, and the other holders' layout, after the writes that can change a selector (O13, W4)", () => {
-    const conditions = (writes: { setting: string; target: object | null; requested?: unknown }[], step: { setting: string; target: object }) => {
+    const affecting = (writes: { setting: string; target: object | null; requested?: unknown }[], step: { setting: string; target: object }) => {
       const pending = new PendingEffects();
       for (const write of writes) pending.add(write);
       return [...pending.affecting(step)];
     };
+    const conditions = (...args: Parameters<typeof affecting>) => affecting(...args).filter((each) => !each.startsWith("insert-holder "));
+    const holders = (...args: Parameters<typeof affecting>) => affecting(...args).filter((each) => each.startsWith("insert-holder "));
     const ch = (channel: number) => ({ setting: "channel.insert-fx.parameter", target: { channel, effect: "compander-h", parameter: "gain" } });
     const bus = (name: string) => ({ setting: "bus.insert-fx.parameter", target: { bus: name, effect: "compander-h", parameter: "gain" } });
     const type = "insert_type_matches";
@@ -435,6 +462,15 @@ describe("Insert-FX effect parameters (F06-P-A)", () => {
     expect(conditions([{ setting: "channel.insert-fx.type", target: { channel: 1 } }], ch(1))).toEqual([type]);
     expect(conditions([{ setting: "channel.insert-fx.type", target: { channel: 2 } }], ch(1))).toEqual([layout]);
     expect(conditions([{ setting: "channel.insert-fx.type", target: { channel: 1 } }, { setting: "channel.insert-fx.type", target: { channel: 3 } }], ch(1))).toEqual([type, layout]);
+    // The domain's holders a write can change come with the conditions.
+    expect(holders([{ setting: "channel.insert-fx.type", target: { channel: 1 } }, { setting: "channel.insert-fx.type", target: { channel: 3 } }], ch(1))).toEqual([
+      "insert-holder input 1",
+      "insert-holder input 3",
+    ]);
+    expect(holders([{ setting: "bus.insert-fx.type", target: { bus: "mix-1" } }, { setting: "channel.insert-fx.type", target: { channel: 2 } }], bus("stereo"))).toEqual([
+      "insert-holder output mix-1",
+    ]);
+    expect(holders([{ setting: "device.sample-rate", target: {} }], bus("mix-2"))).toEqual(["insert-holder output *"]);
     // A stereo link clears or copies both members' selections.
     expect(conditions([{ setting: "channel.stereo-link", target: { channel: 3 } }], ch(4))).toEqual([type, layout]);
     expect(conditions([{ setting: "channel.stereo-link", target: { channel: 3 } }], ch(1))).toEqual([layout]);

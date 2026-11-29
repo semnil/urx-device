@@ -48,7 +48,7 @@ import type {
 } from "../catalog/rules.js";
 import type { OperationContext } from "./context.js";
 import { OperationFailureError } from "./failure.js";
-import type { AffectedConditions, DryRunPlan, Reading, UnverifiedCondition, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
+import type { AffectedConditions, DryRunPlan, InsertHolderMark, Reading, UnverifiedCondition, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
 import {
   address,
   modelOf,
@@ -349,17 +349,10 @@ export interface DryRun<V> {
   (context: OperationContext, target: unknown, requested: V, affected: AffectedConditions): Promise<DryRunPlan<V>>;
 }
 
-/** A copy of `affected`, its Insert-FX holders included: a caller's later change cannot alter a dry run already started. */
-function copyAffected(affected: AffectedConditions | undefined): AffectedConditions {
-  const conditions = new Set(affected ?? []);
-  const holders = affected?.insertHolders;
-  return holders === undefined ? conditions : Object.assign(conditions, { insertHolders: new Set(holders) as ReadonlySet<string> });
-}
-
 function dryRunOf<V>(run: (context: OperationContext, target: unknown, requested: V, affected: AffectedConditions) => Promise<DryRunPlan<V>>): DryRun<V> {
   // With no affected condition a plan is never left null, so the first form's type holds.
   return ((context: OperationContext, target: unknown, requested: V, affected?: AffectedConditions) =>
-    run(context, target, requested, copyAffected(affected))) as DryRun<V>;
+    run(context, target, requested, new Set(affected ?? []))) as DryRun<V>;
 }
 
 /** A read-only setting's handler (a known setting without a write): no plan, write, validation or dry run. */
@@ -638,7 +631,7 @@ export function fxParameterSetting<V>(rule: FxParameterRule) {
   const prepare = async (
     context: OperationContext,
     resolved: ReturnType<typeof resolve>,
-    affected: ReadonlySet<UnverifiedCondition> = new Set(),
+    affected: AffectedConditions = new Set(),
     unverified: UnverifiedCondition[] = [],
   ): Promise<Codec | null> => {
     const { raw } = await readRawValue(context, address(resolved.at.selector, 0));
@@ -820,10 +813,9 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
   };
   /**
    * The selector reads. With `affected` (a dry run after unsent writes, O13),
-   * an affected type check, and a conflict at a holder an earlier write can
-   * change, are reported in `unverified` instead of refused; a conflict at a
-   * holder no earlier write can change still stops it. Every read is still
-   * made.
+   * an affected type check, and a conflict at a holder `affected` names as
+   * changeable, are reported in `unverified` instead of refused; a conflict
+   * at any other holder still stops it. Every read is still made.
    */
   const prepare = async (
     context: OperationContext,
@@ -846,11 +838,10 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
     if (layoutAffected) {
       unverified.push("insert_layout_compatible");
     }
-    // A holder an earlier write can change: one `insertHolders` names, or every one where it names none.
-    const named = affected.insertHolders;
+    // A holder an earlier write can change: one the set names, or every one of the domain by `*`.
     const domain = resolved.names[resolved.self]?.split(" ")[0];
     const changeable = (index: number) =>
-      layoutAffected && (named === undefined || named.has(`${domain} *`) || named.has(resolved.names[index] as string));
+      layoutAffected && (affected.has(`insert-holder ${domain} *` as InsertHolderMark) || affected.has(`insert-holder ${resolved.names[index]}` as InsertHolderMark));
     for (const [index, at] of resolved.holders.entries()) {
       if (index === resolved.self) {
         continue;
@@ -960,7 +951,7 @@ async function requireEqType(
   context: OperationContext,
   rule: GeqGainRule,
   at: { paramId: number; y: number },
-  affected: ReadonlySet<UnverifiedCondition> = new Set(),
+  affected: AffectedConditions = new Set(),
   unverified: UnverifiedCondition[] = [],
 ): Promise<void> {
   const type = await readRawValue(context, address(at.paramId, at.y));
@@ -1065,7 +1056,7 @@ export function geqGainSetting(rule: GeqGainRule) {
   const prepare = async (
     context: OperationContext,
     resolved: ReturnType<typeof resolve>,
-    affected: ReadonlySet<UnverifiedCondition> = new Set(),
+    affected: AffectedConditions = new Set(),
     unverified: UnverifiedCondition[] = [],
   ) => {
     await requireEqType(context, rule, resolved.at.eqType, affected, unverified);
@@ -1215,7 +1206,7 @@ export function deviceRuleSetting<V, I = V>(rule: DeviceSettingRule) {
   const applicable = (model: string) => checks.filter((check) => check.models.includes(model));
   const prepare = async (
     context: OperationContext,
-    affected: ReadonlySet<UnverifiedCondition> = new Set(),
+    affected: AffectedConditions = new Set(),
     unverified: UnverifiedCondition[] = [],
   ) => {
     for (const check of applicable(context.model)) {

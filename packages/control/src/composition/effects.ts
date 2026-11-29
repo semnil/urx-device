@@ -5,7 +5,7 @@
 // checked against what the device holds now. The set only grows; nothing is
 // predicted or simulated.
 
-import type { AffectedConditions, UnverifiedCondition } from "../operations/results.js";
+import type { AffectedConditions, InsertHolderMark, UnverifiedCondition } from "../operations/results.js";
 
 /**
  * A write that is planned and not sent: the setting, the target it names, and
@@ -97,15 +97,19 @@ export class PendingEffects {
 
   /**
    * An Insert-FX parameter's affected checks: its own holder's type, then the
-   * other holders' layouts, with the domain's holders a recorded write can
+   * other holders' layouts, and the domain's holders a recorded write can
    * change, so that a conflict at any other holder still stops it.
    */
   #insertAffecting(domain: "input" | "output", own: string): AffectedConditions {
     const every = this.#holders.has(`${domain} *`);
     const type = every || this.#holders.has(`${domain} ${own}`);
     const layout = every || [...this.#holders].some((key) => key.startsWith(`${domain} `) && key !== `${domain} ${own}`);
-    const conditions = new Set<UnverifiedCondition>([...(type ? ["insert_type_matches" as const] : []), ...(layout ? ["insert_layout_compatible" as const] : [])]);
-    return Object.assign(conditions, { insertHolders: new Set([...this.#holders].filter((key) => key.startsWith(`${domain} `))) as ReadonlySet<string> });
+    const holders = [...this.#holders].filter((key) => key.startsWith(`${domain} `)).map((key) => `insert-holder ${key}` as InsertHolderMark);
+    return new Set<UnverifiedCondition | InsertHolderMark>([
+      ...(type ? ["insert_type_matches" as const] : []),
+      ...(layout ? ["insert_layout_compatible" as const] : []),
+      ...holders,
+    ]);
   }
 
   /** The conditions of `step`'s prerequisites that a recorded write can change. */
