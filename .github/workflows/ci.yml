@@ -34,6 +34,9 @@ jobs:
       # The `coverage` job uploads the report to Codecov.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         timeout-minutes: 5
+        # As the upload in the `coverage` job: a lost report fails a pull request, and does not
+        # fail a push to main.
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
         with:
           name: coverage-typescript
           path: coverage/lcov.info
@@ -104,7 +107,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Fail unless every job passed
-        if: needs.typescript.result != 'success' || needs.rust.result != 'success' || needs.coverage.result != 'success'
+        # The coverage job's result is a merge condition on a pull request alone, as its upload is.
+        if: needs.typescript.result != 'success' || needs.rust.result != 'success' || (github.event_name == 'pull_request' && needs.coverage.result != 'success')
         env:
           TYPESCRIPT: ${{ needs.typescript.result }}
           RUST: ${{ needs.rust.result }}
