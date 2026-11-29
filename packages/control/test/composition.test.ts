@@ -100,6 +100,12 @@ describe("CURRENT composition (K36, F18)", () => {
       expect(links.map((s) => [s.phase, (s.target as { channel: number }).channel]), model).toEqual(
         (model === "URX22" ? [1] : [1, 3]).map((channel) => [1, channel]),
       );
+      const stepAt = (setting: SettingId, channel: number) =>
+        plan.steps.findIndex((s) => s.setting === setting && (s.target as { channel: number }).channel === channel);
+      for (const channel of model === "URX22" ? [1] : [1, 3]) {
+        expect(stepAt("channel.pan-mode", channel), `${model} CH${channel}`).toBeGreaterThan(-1);
+        expect(stepAt("channel.stereo-link", channel), `${model} CH${channel}`).toBeLessThan(stepAt("channel.pan-mode", channel));
+      }
       // The MIX fader's one write is evidenced on URX22 only (F03-G): a step there, an omission elsewhere.
       const mixFader = (entries: readonly { setting: string; target: unknown }[]) =>
         entries.some((e) => e.setting === "bus.fader" && (e.target as { bus: string }).bus === "mix-1");
