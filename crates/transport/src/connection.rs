@@ -243,6 +243,8 @@ struct Shared {
     sent_unregistrations: AtomicU64,
     sent_gets: AtomicU64,
     sent_sets: AtomicU64,
+    /// Told once that the connection ended of itself; see [`EndHandler`].
+    on_end: Option<EndHandler>,
     /// Holds the next sent request's response deadline from starting until
     /// signalled, for a case that closes while that request is on the wire.
     #[cfg(test)]
@@ -300,6 +302,14 @@ pub type NotificationHandler = Arc<dyn Fn(NotificationBatch) + Send + Sync>;
 
 /// Shown each notification record as it is queued for delivery; see [`open_observed`].
 pub type ReceiptObserver = Arc<dyn Fn(&NotificationRecord) + Send + Sync>;
+
+/// Told once that the connection ended of itself, with the cause
+/// [`Connection::terminal`] then reports (K37's terminal handler): a lost
+/// link, a frame or an overflow that ends it, or another failure that ends
+/// it. A close the caller makes is not such an end. It is called on the
+/// connection's worker thread, after the requests waiting at that end were
+/// completed, and must return promptly; see [`open_ending`].
+pub type EndHandler = Arc<dyn Fn(RequestCause) + Send + Sync>;
 
 /// Asked whether a request may go out, just before its first byte; see
 /// [`Connection::submit_gated`].
@@ -431,7 +441,37 @@ pub fn open_with(
     control: &Control,
     notifications: Option<NotificationHandler>,
 ) -> Result<Connection, LinkFailure> {
-    open_delivering(port, expected_id, options, control, notifications, None)
+    open_delivering(
+        port,
+        expected_id,
+        options,
+        control,
+        notifications,
+        None,
+        None,
+    )
+}
+
+/// Like [`open_with`], also telling `on_end` once that the connection ended
+/// of itself (see [`EndHandler`]). `on_end` is installed before any request
+/// can be submitted, so no end can come before it.
+pub fn open_ending(
+    port: u16,
+    expected_id: &str,
+    options: &ConnectionOptions,
+    control: &Control,
+    notifications: Option<NotificationHandler>,
+    on_end: EndHandler,
+) -> Result<Connection, LinkFailure> {
+    open_delivering(
+        port,
+        expected_id,
+        options,
+        control,
+        notifications,
+        None,
+        Some(on_end),
+    )
 }
 
 /// Like [`open_with`], also showing `at_receipt` each notification record as
@@ -463,6 +503,7 @@ pub fn open_observed(
         control,
         Some(notifications),
         Some(at_receipt),
+        None,
     )
 }
 
@@ -473,6 +514,7 @@ fn open_delivering(
     control: &Control,
     notifications: Option<NotificationHandler>,
     at_receipt: Option<ReceiptObserver>,
+    on_end: Option<EndHandler>,
 ) -> Result<Connection, LinkFailure> {
     let budget = Budget::starting_now(options.connect_deadline, Cause::ConnectTimeout);
     let mut link = Link::connect(port, &budget, Phase::Connect, control)?;
@@ -480,8 +522,16 @@ fn open_delivering(
     let firmware = identify(&mut link, expected_id, options, &budget)
         .map_err(|failure| link.failed(failure))?;
     let (sock, reader) = link.into_parts();
-    Connection::start(sock, reader, firmware, options, notifications, at_receipt)
-        .map_err(|_| Failure::cause(Cause::InternalError, Phase::Connect).into())
+    Connection::start(
+        sock,
+        reader,
+        firmware,
+        options,
+        notifications,
+        at_receipt,
+        on_end,
+    )
+    .map_err(|_| Failure::cause(Cause::InternalError, Phase::Connect).into())
 }
 
 /// The opening's reads: the unit must report `online` with identity
@@ -536,6 +586,7 @@ impl Connection {
         options: &ConnectionOptions,
         notifications: Option<NotificationHandler>,
         at_receipt: Option<ReceiptObserver>,
+        on_end: Option<EndHandler>,
     ) -> std::io::Result<Connection> {
         // A failure leaves nothing running: the clones come before any thread
         // starts, and a thread that cannot be started stops those that did.
@@ -564,6 +615,7 @@ impl Connection {
             sent_unregistrations: AtomicU64::new(0),
             sent_gets: AtomicU64::new(0),
             sent_sets: AtomicU64::new(0),
+            on_end,
             #[cfg(test)]
             response_gate: Mutex::new(None),
             #[cfg(test)]
@@ -2243,6 +2295,12 @@ fn mark_ended(shared: &Shared, cause: RequestCause) -> Ended {
     let cause = *link_end.get_or_insert(cause);
     let mut state = shared.lock();
     note_end(shared, &mut state, cause);
+    // The connection's own end is told once, by the end that first records it.
+    let on_end = state
+        .terminal
+        .is_none()
+        .then(|| shared.on_end.clone())
+        .flatten();
     state.terminal.get_or_insert(cause);
     let taken = take_pending(&mut state);
     drop(state);
@@ -2253,13 +2311,19 @@ fn mark_ended(shared: &Shared, cause: RequestCause) -> Ended {
     // No hold follows the end: the expiry threads end once nothing is
     // queued, without waiting for the completions the end still runs.
     shared.expiry.stop();
-    Ended { taken, cause }
+    Ended {
+        taken,
+        cause,
+        on_end,
+    }
 }
 
 /// What an end took, and the connection's cause it completes them with.
 struct Ended {
     taken: Taken,
     cause: RequestCause,
+    /// Told the cause once the taken requests are completed.
+    on_end: Option<EndHandler>,
 }
 
 /// What an end or a close takes from the state: waiting requests, pending
@@ -2331,6 +2395,11 @@ impl Taken {
 fn finish(sock: &mut TcpStream, ended: Ended) {
     let _ = sock.shutdown(Shutdown::Both);
     ended.taken.complete(ended.cause);
+    if let Some(on_end) = ended.on_end {
+        // A handler that panics takes nothing else down with it: the worker ends here either way.
+        let cause = ended.cause;
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_end(cause)));
+    }
 }
 
 /// The outcomes a lifecycle job settled, to deliver once the end (if any) is

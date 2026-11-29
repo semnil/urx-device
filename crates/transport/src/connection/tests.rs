@@ -1,8 +1,8 @@
 //! The operational connection against a fake unit endpoint.
 
 use super::{
-    open, CloseOutcome, Connection, ConnectionOptions, LinkFailure, LinkLoss, SentFrames,
-    MAX_WAITING_BYTES, MAX_WAITING_REQUESTS,
+    open, open_ending, CloseOutcome, Connection, ConnectionOptions, EndHandler, LinkFailure,
+    LinkLoss, SentFrames, MAX_WAITING_BYTES, MAX_WAITING_REQUESTS,
 };
 use crate::discovery::SystemFirmware;
 use crate::frame;
@@ -1249,6 +1249,7 @@ fn scripted(end_before_write: Option<usize>) -> Scripted {
             sent_unregistrations: std::sync::atomic::AtomicU64::new(0),
             sent_gets: std::sync::atomic::AtomicU64::new(0),
             sent_sets: std::sync::atomic::AtomicU64::new(0),
+            on_end: None,
             response_gate: std::sync::Mutex::new(None),
             first_byte_gate: std::sync::Mutex::new(None),
             receipt_gate: std::sync::Mutex::new(None),
@@ -5713,4 +5714,128 @@ mod notifications {
         });
         unblock.send(()).unwrap();
     }
+}
+
+/// An end handler that sends each cause it is told into a channel.
+fn told() -> (EndHandler, Receiver<RequestCause>) {
+    let (tx, rx) = mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let handler: EndHandler = Arc::new(move |cause| {
+        let _ = tx.lock().unwrap().send(cause);
+    });
+    (handler, rx)
+}
+
+#[test]
+fn an_end_handler_is_told_once_that_the_connection_ended_of_itself() {
+    // The unit reports it is lost while nothing is active.
+    let lost_idle = Peer::serve(|request| match uri_of(request) {
+        "/vd/synchronize" => vec![get_reply("/vd/synchronize", online(ID))],
+        _ => vec![
+            get_reply("/vd/device", firmware()),
+            line(
+                json!({ "vdp": { "method": "notify", "uri": "/vd/synchronize", "data": { "sync_status": "offline" } } }),
+            ),
+        ],
+    });
+    let (handler, rx) = told();
+    let connection = open_ending(
+        lost_idle.port,
+        ID,
+        &options(),
+        &Control::new(),
+        None,
+        handler,
+    )
+    .unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)),
+        Ok(RequestCause::ConnectionLost)
+    );
+    // The cause it is told is the connection's recorded end, told once: not again at the close.
+    assert_eq!(connection.terminal(), Some(RequestCause::ConnectionLost));
+    let _ = connection.close(TEARDOWN);
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[test]
+fn an_end_handler_is_not_told_of_a_close_the_caller_makes() {
+    let peer = unit(plain);
+    let (handler, rx) = told();
+    let connection =
+        open_ending(peer.port, ID, &options(), &Control::new(), None, handler).unwrap();
+    let operation = connection.create_operation().unwrap();
+    assert!(matches!(
+        outcome(&submit(
+            &connection,
+            &operation,
+            Request::GetNumeric(address(1))
+        )),
+        Outcome::Success { .. }
+    ));
+    assert_eq!(connection.close(TEARDOWN), CloseOutcome::Closed);
+    assert_eq!(connection.terminal(), None);
+    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+#[test]
+fn an_end_handler_is_told_after_the_requests_waiting_at_the_end_are_completed() {
+    // The unit closes the link when the first parameter request arrives.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        for request in BufReader::new(stream).lines() {
+            let request: Value = serde_json::from_str(&request.unwrap()).unwrap();
+            let reply = match uri_of(&request) {
+                "/vd/synchronize" => get_reply("/vd/synchronize", online(ID)),
+                "/vd/device" => get_reply("/vd/device", firmware()),
+                _ => return,
+            };
+            writer.write_all(&reply).unwrap();
+        }
+    });
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ends = Arc::clone(&order);
+    let handler: EndHandler =
+        Arc::new(move |cause| ends.lock().unwrap().push(format!("end {cause:?}")));
+    let connection = open_ending(port, ID, &options(), &Control::new(), None, handler).unwrap();
+    let operation = connection.create_operation().unwrap();
+    // The first request is on the wire when the link closes; the second waits behind it.
+    let mut outcomes = Vec::new();
+    for name in ["on the wire", "waiting"] {
+        let completions = Arc::clone(&order);
+        let (tx, rx) = mpsc::channel();
+        connection.submit_adopted(
+            &operation,
+            Request::GetNumeric(address(1)),
+            move |outcome| {
+                completions.lock().unwrap().push(name.to_string());
+                let _ = tx.send(outcome);
+            },
+        );
+        outcomes.push(rx);
+    }
+    for rx in &outcomes {
+        assert!(matches!(
+            outcome(rx),
+            Outcome::Failure {
+                failure: RequestFailure::Cause {
+                    code: RequestCause::ConnectionLost,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+    wait_until(|| order.lock().unwrap().len() == 3);
+    assert_eq!(
+        *order.lock().unwrap(),
+        vec![
+            "on the wire".to_string(),
+            "waiting".to_string(),
+            "end ConnectionLost".to_string()
+        ]
+    );
 }
