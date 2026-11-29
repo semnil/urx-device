@@ -172,7 +172,12 @@ type Input<K extends SettingId> = K extends SettingId
 
 export interface ReadHandler<K extends SettingId> {
   read(context: OperationContext, target: Target<K>): Promise<Reading<Value<K>>>;
-  /** The target's validation without traffic, throwing its refusal (used to refuse a write of a read-only setting). */
+  /**
+   * The target's validation without traffic, throwing its refusal: a read's
+   * checks that need no device, as a command file makes for every line before
+   * the first runs, and the check before a write of a read-only setting is
+   * refused.
+   */
   check?(model: string, target: Target<K>): void;
   /** The read address and decoder without traffic, for a stored value; absent for a setting a file value cannot stand for. */
   locate?(model: string, target: Target<K>): { at: ParameterAddress; text: boolean; decode: (raw: string) => Value<K> | undefined };

@@ -42,6 +42,10 @@ function planOf(requested: unknown) {
 }
 
 export const knobAssignment = {
+  /** The bank and knob checked without traffic: the refusal a read would make before any request. */
+  check(model: string, target: unknown): void {
+    slot(model, target);
+  },
   async read(context: OperationContext, target: unknown): Promise<Reading<KnobAssignmentReading>> {
     const y = slot(context.model, target);
     const components: Record<string, Reading<string>> = {};
