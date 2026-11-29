@@ -144,13 +144,22 @@ const names = (...groups: readonly { readonly [effect: string]: InsertEffectRule
   ...new Set(groups.flatMap((group) => Object.values(group).flatMap((each) => Object.keys(each.parameters)))),
 ];
 
+/** Each output's selector at its representative instance, as the type setting reads it. */
+const OUTPUT_SELECTORS = Object.fromEntries(
+  (["stereo", "mix-1", "mix-2"] as const).map((bus) => {
+    // The type rule addresses every one of these buses.
+    const { paramId, y } = INSERT_FX_RULES["bus.insert-fx.type"].address[bus] as { paramId: number; y: number };
+    return [bus, { paramId, y }];
+  }),
+);
+
 /** Band tokens of a band parameter (F06-M-A). */
 export const INSERT_FX_BANDS = frozen(["low", "mid", "high"] as const);
 
 export const INSERT_FX_PARAMETER_RULES = frozen({
   "channel.insert-fx.parameter": {
     target: "insert-parameter",
-    holders: { kind: "channel", selector: 135 },
+    holders: { kind: "channel", selector: INSERT_FX_RULES["channel.insert-fx.type"].address.mono },
     selector: INPUT,
     effects: INPUT_EFFECTS,
     knownEffects: INSERT_FX_EFFECTS,
@@ -159,11 +168,7 @@ export const INSERT_FX_PARAMETER_RULES = frozen({
   },
   "bus.insert-fx.parameter": {
     target: "insert-parameter",
-    holders: {
-      kind: "bus",
-      known: BUS_TOKENS,
-      selectors: { stereo: { paramId: 578, y: 0 }, "mix-1": { paramId: 671, y: 0 }, "mix-2": { paramId: 671, y: 2 } },
-    },
+    holders: { kind: "bus", known: BUS_TOKENS, selectors: OUTPUT_SELECTORS },
     selector: OUTPUT,
     effects: OUTPUT_EFFECTS,
     knownEffects: INSERT_FX_EFFECTS,
