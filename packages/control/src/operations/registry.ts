@@ -165,7 +165,7 @@ import { integrationActive, integrationPostFaderSource, knobBank, panelSendsTarg
 import { knobAssignment } from "./knob.js";
 import { recorderCardPresent, recorderSource, recorderState, recorderTrackCount, sceneCurrent, sceneCursor } from "./scene-recorder.js";
 import { canonicalRequest, type DecimalValue } from "../catalog/decimal.js";
-import type { DryRunPlan, Reading, UnverifiedCondition, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
+import type { AffectedConditions, DryRunPlan, Reading, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
 
 type Target<K extends SettingId> = SettingTypes[K]["target"];
 type Value<K extends SettingId> = SettingTypes[K]["value"];
@@ -206,7 +206,7 @@ export interface WriteHandler<K extends SettingId> extends ReadHandler<K> {
    */
   dryRun?: {
     (context: OperationContext, target: Target<K>, value: Input<K>): Promise<VerifiedPlan<Input<K>>>;
-    (context: OperationContext, target: Target<K>, value: Input<K>, affected: ReadonlySet<UnverifiedCondition>): Promise<DryRunPlan<Input<K>>>;
+    (context: OperationContext, target: Target<K>, value: Input<K>, affected: AffectedConditions): Promise<DryRunPlan<Input<K>>>;
   };
   write(context: OperationContext, target: Target<K>, value: Input<K>): Promise<WriteResult<Input<K>>>;
 }
@@ -521,7 +521,7 @@ export function dryRunSetting<A extends WriteArgs | DecimalWriteArgs>(
  */
 export function dryRunSettingAfter<A extends WriteArgs | DecimalWriteArgs>(
   context: OperationContext,
-  affected: ReadonlySet<UnverifiedCondition>,
+  affected: AffectedConditions,
   ...[id, target, value]: A
 ): Promise<DryRunPlan<Planned<A>>> {
   return settled(() => {

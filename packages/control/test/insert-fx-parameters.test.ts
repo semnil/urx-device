@@ -380,6 +380,47 @@ describe("Insert-FX effect parameters (F06-P-A)", () => {
     });
   });
 
+  it("stop a dry run at a conflict no earlier write can change, in any reading order, and leave one it can change unverified (O13)", async () => {
+    const BUSES = ["stereo", "mix-1", "mix-2"] as const;
+    const SELECTOR = { stereo: "578:0", "mix-1": "671:0", "mix-2": "671:2" } as const;
+    const orders = BUSES.flatMap((target) => BUSES.filter((bus) => bus !== target).map((changed) => [target, changed, BUSES.find((bus) => bus !== target && bus !== changed) as (typeof BUSES)[number]] as const));
+    expect(orders.length).toBe(6);
+    for (const model of MODELS) {
+      for (const [target, changed, remaining] of orders) {
+        // An earlier unsent line sets `changed`'s type; the dry run then plans `target`'s Compander gain.
+        const pending = new PendingEffects();
+        pending.add({ setting: "bus.insert-fx.type", target: { bus: changed } });
+        const step = { setting: "bus.insert-fx.parameter", target: { bus: target, effect: "compander-h", parameter: "gain" } };
+        const affected = pending.affecting(step);
+        expect([...affected], `${target} after ${changed}`).toEqual(["insert_layout_compatible"]);
+        const run = async (conflicting: readonly string[]) => {
+          const unit = new Unit({
+            [SELECTOR[target]]: RAW["compander-h"],
+            ...Object.fromEntries(conflicting.map((bus) => [SELECTOR[bus as (typeof BUSES)[number]], RAW["multi-band-comp"]])),
+          });
+          const result = await dryRunSettingAfter(new OperationContext(unit, model), affected, ...([step.setting, step.target, -6] as unknown as WriteArgs)).then(
+            (plan) => `planned ${plan.planned} ${plan.unverified.join(",")}`,
+            (error: unknown) => `${operationFailureOf(error)?.code}`,
+          );
+          expect(unit.calls.filter((call) => call.value !== undefined), model).toEqual([]);
+          return result;
+        };
+        const label = `${model} ${target} after ${changed}, ${remaining} unchanged`;
+        expect(await run([remaining]), label).toBe("precondition_failed");
+        expect(await run([remaining, changed]), label).toBe("precondition_failed");
+        expect(await run([changed]), label).toBe("planned -6 insert_layout_compatible");
+        expect(await run([]), label).toBe("planned -6 insert_layout_compatible");
+      }
+    }
+    // A rate change can change every holder: any conflict is then unverified.
+    const pending = new PendingEffects();
+    pending.add({ setting: "device.sample-rate", target: {} });
+    const step = { setting: "bus.insert-fx.parameter", target: { bus: "stereo", effect: "compander-h", parameter: "gain" } };
+    const unit = new Unit({ "578:0": RAW["compander-h"], "671:2": RAW["multi-band-comp"] });
+    const plan = await dryRunSettingAfter(new OperationContext(unit, "URX22"), pending.affecting(step), ...([step.setting, step.target, -6] as unknown as WriteArgs));
+    expect([plan.planned, plan.unverified]).toEqual([-6, ["insert_type_matches", "insert_layout_compatible"]]);
+  });
+
   it("mark a holder's type, and the other holders' layout, after the writes that can change a selector (O13, W4)", () => {
     const conditions = (writes: { setting: string; target: object | null; requested?: unknown }[], step: { setting: string; target: object }) => {
       const pending = new PendingEffects();

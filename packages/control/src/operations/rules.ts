@@ -48,7 +48,7 @@ import type {
 } from "../catalog/rules.js";
 import type { OperationContext } from "./context.js";
 import { OperationFailureError } from "./failure.js";
-import type { DryRunPlan, Reading, UnverifiedCondition, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
+import type { AffectedConditions, DryRunPlan, Reading, UnverifiedCondition, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
 import {
   address,
   modelOf,
@@ -346,13 +346,20 @@ export function codecOf(rule: ValueRule, model = ""): Codec {
  */
 export interface DryRun<V> {
   (context: OperationContext, target: unknown, requested: V): Promise<VerifiedPlan<V>>;
-  (context: OperationContext, target: unknown, requested: V, affected: ReadonlySet<UnverifiedCondition>): Promise<DryRunPlan<V>>;
+  (context: OperationContext, target: unknown, requested: V, affected: AffectedConditions): Promise<DryRunPlan<V>>;
 }
 
-function dryRunOf<V>(run: (context: OperationContext, target: unknown, requested: V, affected: ReadonlySet<UnverifiedCondition>) => Promise<DryRunPlan<V>>): DryRun<V> {
+/** A copy of `affected`, its Insert-FX holders included: a caller's later change cannot alter a dry run already started. */
+function copyAffected(affected: AffectedConditions | undefined): AffectedConditions {
+  const conditions = new Set(affected ?? []);
+  const holders = affected?.insertHolders;
+  return holders === undefined ? conditions : Object.assign(conditions, { insertHolders: new Set(holders) as ReadonlySet<string> });
+}
+
+function dryRunOf<V>(run: (context: OperationContext, target: unknown, requested: V, affected: AffectedConditions) => Promise<DryRunPlan<V>>): DryRun<V> {
   // With no affected condition a plan is never left null, so the first form's type holds.
-  return ((context: OperationContext, target: unknown, requested: V, affected?: ReadonlySet<UnverifiedCondition>) =>
-    run(context, target, requested, new Set(affected ?? []))) as DryRun<V>;
+  return ((context: OperationContext, target: unknown, requested: V, affected?: AffectedConditions) =>
+    run(context, target, requested, copyAffected(affected))) as DryRun<V>;
 }
 
 /** A read-only setting's handler (a known setting without a write): no plan, write, validation or dry run. */
@@ -750,6 +757,8 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
     const own = targetOf<{ channel?: unknown; bus?: unknown; effect?: unknown; parameter?: unknown; band?: unknown }>(target, keys);
     // The domain's holders in check order, and the target's place among them.
     let holders: ParameterAddress[];
+    // Each holder's name, as `insertHolders` names it.
+    let names: string[];
     let self: number;
     if (rule.holders.kind === "channel") {
       const channel = channelIndex(known, own.channel) ?? refuse("invalid_input");
@@ -758,6 +767,7 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
       }
       const selectorId = rule.holders.selector;
       holders = MONO_CHANNELS[known].map((each) => address(selectorId, each - 1));
+      names = MONO_CHANNELS[known].map((each) => `input ${each}`);
       self = MONO_CHANNELS[known].indexOf(own.channel as number);
     } else {
       const { known: buses, selectors } = rule.holders;
@@ -773,6 +783,7 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
         const at = selectors[bus] as { paramId: number; y: number };
         return address(at.paramId, at.y);
       });
+      names = order.map((bus) => `output ${bus}`);
     }
     if (typeof own.effect !== "string" || !rule.knownEffects.includes(own.effect)) {
       return refuse("invalid_input");
@@ -801,7 +812,7 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
       }
       slot = field.slot;
     }
-    return { holders, self, token: own.effect, effect, leaf: address(effect.engine, slot), codec: codecOf(field.value) };
+    return { holders, names, self, token: own.effect, effect, leaf: address(effect.engine, slot), codec: codecOf(field.value) };
   };
   const staticPlan = (resolved: ReturnType<typeof resolve>, value: unknown) => {
     const planned = resolved.codec.plan(value);
@@ -809,13 +820,15 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
   };
   /**
    * The selector reads. With `affected` (a dry run after unsent writes, O13),
-   * an affected type or layout check is reported in `unverified` instead of
-   * refused; its reads are still made.
+   * an affected type check, and a conflict at a holder an earlier write can
+   * change, are reported in `unverified` instead of refused; a conflict at a
+   * holder no earlier write can change still stops it. Every read is still
+   * made.
    */
   const prepare = async (
     context: OperationContext,
     resolved: ReturnType<typeof resolve>,
-    affected: ReadonlySet<UnverifiedCondition> = new Set(),
+    affected: AffectedConditions = new Set(),
     unverified: UnverifiedCondition[] = [],
   ): Promise<void> => {
     const holding = async (at: ParameterAddress) => {
@@ -833,6 +846,11 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
     if (layoutAffected) {
       unverified.push("insert_layout_compatible");
     }
+    // A holder an earlier write can change: one `insertHolders` names, or every one where it names none.
+    const named = affected.insertHolders;
+    const domain = resolved.names[resolved.self]?.split(" ")[0];
+    const changeable = (index: number) =>
+      layoutAffected && (named === undefined || named.has(`${domain} *`) || named.has(resolved.names[index] as string));
     for (const [index, at] of resolved.holders.entries()) {
       if (index === resolved.self) {
         continue;
@@ -840,7 +858,7 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
       const token = await holding(at);
       // `none` holds no engine; another family's engine is not this one's.
       const other = Object.hasOwn(rule.effects, token) ? rule.effects[token] : undefined;
-      if (other !== undefined && other.engine === resolved.effect.engine && other.layout !== resolved.effect.layout && !layoutAffected) {
+      if (other !== undefined && other.engine === resolved.effect.engine && other.layout !== resolved.effect.layout && !changeable(index)) {
         return failed("precondition_failed");
       }
     }

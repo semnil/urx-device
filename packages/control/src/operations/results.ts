@@ -33,6 +33,16 @@ export type UnverifiedCondition =
   | "follow_usb_off";
 
 /**
+ * The conditions earlier unsent writes can change, as a dry run after them
+ * takes them (O13). For an Insert-FX parameter, `insertHolders` names the
+ * holders whose selector such a write can change: `input N` (a mono
+ * channel), `output BUS`, or `input *` / `output *` for every holder of a
+ * domain. Without it, `insert_layout_compatible` takes every other holder as
+ * changeable.
+ */
+export type AffectedConditions = ReadonlySet<UnverifiedCondition> & { readonly insertHolders?: ReadonlySet<string> };
+
+/**
  * A dry run's plan (O13): the requested value, the value it would send, or
  * null where that needs a context an unsent write can change, and the
  * conditions left unverified, in check order.

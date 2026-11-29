@@ -5,7 +5,7 @@
 // checked against what the device holds now. The set only grows; nothing is
 // predicted or simulated.
 
-import type { UnverifiedCondition } from "../operations/results.js";
+import type { AffectedConditions, UnverifiedCondition } from "../operations/results.js";
 
 /**
  * A write that is planned and not sent: the setting, the target it names, and
@@ -95,16 +95,21 @@ export class PendingEffects {
     this.#holders.add("output *");
   }
 
-  /** An Insert-FX parameter's affected checks: its own holder's type, then the other holders' layouts. */
-  #insertAffecting(domain: "input" | "output", own: string): ReadonlySet<UnverifiedCondition> {
+  /**
+   * An Insert-FX parameter's affected checks: its own holder's type, then the
+   * other holders' layouts, with the domain's holders a recorded write can
+   * change, so that a conflict at any other holder still stops it.
+   */
+  #insertAffecting(domain: "input" | "output", own: string): AffectedConditions {
     const every = this.#holders.has(`${domain} *`);
     const type = every || this.#holders.has(`${domain} ${own}`);
     const layout = every || [...this.#holders].some((key) => key.startsWith(`${domain} `) && key !== `${domain} ${own}`);
-    return new Set<UnverifiedCondition>([...(type ? ["insert_type_matches" as const] : []), ...(layout ? ["insert_layout_compatible" as const] : [])]);
+    const conditions = new Set<UnverifiedCondition>([...(type ? ["insert_type_matches" as const] : []), ...(layout ? ["insert_layout_compatible" as const] : [])]);
+    return Object.assign(conditions, { insertHolders: new Set([...this.#holders].filter((key) => key.startsWith(`${domain} `))) as ReadonlySet<string> });
   }
 
   /** The conditions of `step`'s prerequisites that a recorded write can change. */
-  affecting(step: PlannedWrite): ReadonlySet<UnverifiedCondition> {
+  affecting(step: PlannedWrite): AffectedConditions {
     const target = (step.target ?? {}) as { bus?: string; side?: string; channel?: number };
     if (step.setting === "channel.insert-fx.parameter") {
       return this.#insertAffecting("input", `${target.channel}`);
