@@ -20,7 +20,11 @@ export const channelFader = ruleSetting<FaderLevel>(rules["channel.fader"]);
 export const channelPan = ruleSetting<number>(rules["channel.pan"]);
 export const channelPolarity = channelSideRuleSetting<Polarity>(rules["channel.polarity"]);
 export const channelSource = channelSideRuleSetting<string>(rules["channel.source"]);
-export const channelStereoLink = readOnly(pairRuleSetting<boolean>(rules["channel.stereo-link"]));
+// One write at the primary links or unlinks the pair (F03-J under F03-G's method): the unit
+// sets the partner's link with it, announces both, and holds the pair as one channel from then
+// on. Measured on URX44V (both pairs) and URX22 with System 1.5.0.1; URX44 is taken to behave
+// as URX44V, unconfirmed there.
+export const channelStereoLink = pairRuleSetting<boolean>(rules["channel.stereo-link"]);
 export const channelPanMode = pairRuleSetting<PanMode>(rules["channel.pan-mode"]);
 export const channelName = ruleSetting<ChannelName, string>(rules["channel.name"]);
 export const channelColor = ruleSetting<ChannelColor>(rules["channel.color"]);
