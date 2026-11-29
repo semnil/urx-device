@@ -1,11 +1,10 @@
 // Insert-FX selector and on rules (F06-I): mono input channels (135 / 134,
 // y N − 1), STEREO (578 / 577, y 0) and MIX 1/2 (671 / 670, y 0 or 2). The
-// MIX selector and on have a partner instance: the on switch writes the
-// representative once on the models in PARTNER_FOLLOWS (F03-G); the selector,
-// and the on switch elsewhere, stay unbound. Each selector carries F06-I's
+// MIX selector and on have a partner instance: each writes the representative
+// once on the models in PARTNER_FOLLOWS (F03-G). Each selector carries F06-I's
 // definition limits (rate ceiling, mono only, shared slot) for help; no
-// operation reads the state they depend on. Effect parameters (F06-P) await hardware evidence of
-// the shared-engine layout and have no rule.
+// operation reads the state they depend on. Effect parameters (F06-P) have
+// no rule.
 
 import { byToken, frozen } from "./frozen.js";
 import { BUS_TOKENS } from "./buses.js";
@@ -83,6 +82,6 @@ const outputs = (stereo: number, mix: number, mixWrite: WriteGate): BusSettingRu
 export const INSERT_FX_RULES = frozen({
   "channel.insert-fx.type": { target: "channel", address: { mono: 135 }, value: INPUT },
   "channel.insert-fx.on": { target: "channel", address: { mono: 134 }, value: { kind: "switch" } },
-  "bus.insert-fx.type": { target: "bus", known: BUS_TOKENS, address: outputs(578, 671, false), value: OUTPUT },
+  "bus.insert-fx.type": { target: "bus", known: BUS_TOKENS, address: outputs(578, 671, PARTNER_FOLLOWS), value: OUTPUT },
   "bus.insert-fx.on": { target: "bus", known: BUS_TOKENS, address: outputs(577, 670, PARTNER_FOLLOWS), value: { kind: "switch" } },
 } as const satisfies Record<string, ChannelSettingRule | BusSettingRule>);

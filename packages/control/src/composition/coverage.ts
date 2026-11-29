@@ -124,9 +124,9 @@ export const PHASES: readonly { readonly phase: number; readonly settings: reado
   // Per source and destination: tap, on, level, then pan (F18-PAN); then the STEREO assignments.
   { phase: 9, settings: ["send.tap", "send.on", "send.level", "send.pan", "channel.stereo-assign", "bus.stereo-assign"] },
   // Names and colors: channels, then the buses in target order. MIX 1/2 have no
-  // bound name or color write (F03-G: on URX22 a write of the representative
-  // was measured not to move the partner instance), so they are `not_writable`
-  // omissions (K36, OV-BUS).
+  // bound name or color write (F03-G: on URX22 and URX44V a write of the
+  // representative was measured not to move the partner instance), so they are
+  // `not_writable` omissions (K36, OV-BUS).
   { phase: 10, settings: ["channel.name", "channel.color", "bus.name", "bus.color"] },
 ];
 

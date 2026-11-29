@@ -1,8 +1,8 @@
 // Output EQ switches and Flex12GEQ rules (F07-G): STEREO, MIX 1 and MIX 2.
 // EQ Type and overall EQ On are read at the representative y; their writes
-// follow F03-G's evidence-selected address plan: the MIX EQ On writes the
-// representative once on the models in PARTNER_FOLLOWS, and every other EQ
-// Type and EQ On write stays unbound until evidence exists. Link writes the representative instance once; GEQ On,
+// follow F03-G's evidence-selected address plan: STEREO has one instance and
+// writes it once, and MIX writes the representative once on the models in
+// PARTNER_FOLLOWS. Link writes the representative instance once; GEQ On,
 // Limit and band gain write the named side once.
 
 import { BUS_TOKENS } from "./buses.js";
@@ -65,8 +65,8 @@ const LIMITS = [
 ] as const;
 
 export const OUTPUT_EQ_RULES = frozen({
-  "bus.eq.type": { target: "bus", known: BUS_TOKENS, address: representative(497, 590, false, false), value: EQ_TYPE },
-  "bus.eq.on": { target: "bus", known: BUS_TOKENS, address: representative(498, 591, false, PARTNER_FOLLOWS), value: { kind: "switch" } },
+  "bus.eq.type": { target: "bus", known: BUS_TOKENS, address: representative(497, 590, true, PARTNER_FOLLOWS), value: EQ_TYPE },
+  "bus.eq.on": { target: "bus", known: BUS_TOKENS, address: representative(498, 591, true, PARTNER_FOLLOWS), value: { kind: "switch" } },
   "bus.geq.link": {
     target: "bus",
     known: BUS_TOKENS,

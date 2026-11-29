@@ -1,17 +1,18 @@
-// F03-G writes evidenced on URX22 only: the representative instance's one
-// write moves its partner natively there, so a write is one request at the
-// representative. On URX44 and URX44V the same writes stay unbound. Writes
-// with no evidence on any model stay unbound everywhere.
+// F03-G writes whose partner instance follows natively: measured on URX22
+// and URX44V, with URX44 taken to behave as URX44V, so a write is one request
+// at the representative on every model. STEREO EQ Type and EQ On have one
+// instance and write it once. A MIX name or color write does not move its
+// partner, so it stays unbound on every model. The sends are covered,
+// family by family, in sends.test.ts.
 
 import { describe, expect, it } from "vitest";
-import { PARTNER_FOLLOWS } from "../src/catalog/models.js";
+import { MODELS, PARTNER_FOLLOWS } from "../src/catalog/models.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import { writeSetting, type WriteArgs } from "../src/operations/registry.js";
 import { FakeTransport } from "./fake-transport.js";
 
 const accepted = { kind: "success", value: null, evidence: { state: "accepted" } };
-const models = ["URX22", "URX44", "URX44V"] as const;
 const writeAny = (c: OperationContext, id: string, target: unknown, value: unknown) =>
   writeSetting(c, ...([id, target, value] as unknown as WriteArgs));
 async function failureOf(promise: Promise<unknown>) {
@@ -31,13 +32,17 @@ const BANDS = [
   ["high", 611],
 ] as const;
 
-/** Every write bound on URX22 only, with the representative address and raw value it sends. */
-const URX22_ONLY: Case[] = [
+/** Every write with a partner instance, with the representative address and raw value it sends. */
+const PARTNER_LINKED: Case[] = [
   ...mixes.flatMap(([bus, y]): Case[] => [
     ["bus.on", { bus }, false, 675, y, "0"],
     ["bus.fader", { bus }, -10, 674, y, "-1000"],
     ["bus.balance", { bus }, 10, 676, y, "10"],
+    ["bus.type", { bus }, "fixed", 587, y, "1"],
+    ["bus.insert-fx.type", { bus }, "none", 671, y, "4294967295"],
+    ["bus.insert-fx.type", { bus }, "multi-band-comp", 671, y, "1792"],
     ["bus.insert-fx.on", { bus }, true, 670, y, "1"],
+    ["bus.eq.type", { bus }, "flex12-geq", 590, y, "2"],
     ["bus.eq.on", { bus }, false, 591, y, "0"],
     ...BANDS.flatMap(([band, base]): Case[] => [
       ["bus.peq.band.on", { bus, band }, false, base, y, "0"],
@@ -51,96 +56,43 @@ const URX22_ONLY: Case[] = [
     ["bus.peq.one-knob.type", { bus }, "vocal", 594, y, "1"],
     ["bus.peq.one-knob.level", { bus }, 20, 595, y, "20"],
   ]),
-  // The fifteen sends measured on URX22 (F03-G), each at its representative.
-  ...(
-    [
-      ["send.level", "channel-1", "mix-1", 146, 0],
-      ["send.level", "channel-1", "mix-2", 158, 0],
-      ["send.level", "channel-2", "mix-1", 146, 1],
-      ["send.pan", "channel-1", "mix-1", 147, 0],
-      ["send.pan", "channel-1", "mix-2", 159, 0],
-      ["send.on", "channel-1", "mix-1", 148, 0],
-      ["send.on", "channel-1", "mix-2", 160, 0],
-      ["send.level", "channel-3", "mix-1", 273, 0],
-      ["send.level", "channel-3", "mix-2", 285, 0],
-      ["send.on", "channel-3", "mix-1", 275, 0],
-      ["send.level", "fx-1", "mix-1", 343, 0],
-      ["send.level", "fx-1", "mix-2", 353, 0],
-      ["send.level", "fx-2", "mix-1", 343, 1],
-      ["send.pan", "fx-1", "mix-1", 344, 0],
-      ["send.on", "fx-1", "mix-1", 345, 0],
-    ] as const
-  ).map(([id, source, destination, paramId, y]): Case => {
-    const [value, raw] = id === "send.level" ? [-10, "-1000"] : id === "send.pan" ? [-17, "-17"] : [false, "0"];
-    return [id, { source, destination }, value, paramId, y, raw];
-  }),
   ["bus.name", { bus: "stream" }, "AB", 702, 0, "AB", "setText"],
   ["bus.color", { bus: "stream" }, "red", 704, 0, "6"],
 ];
 
-/** Writes with no evidence on any model: refused everywhere before any request. */
-const UNBOUND: [string, object, unknown][] = [
-  ...mixes.flatMap(([bus]): [string, object, unknown][] => [
-    ["bus.type", { bus }, "fixed"],
-    ["bus.name", { bus }, "AB"],
-    ["bus.color", { bus }, "red"],
-    ["bus.insert-fx.type", { bus }, "none"],
-    ["bus.eq.type", { bus }, "peq"],
-    ["send.pan", { source: "channel-3", destination: bus }, -17],
-  ]),
-  // The partner-linked sends not measured on URX22.
-  ...(
-    [
-      ["send.pan", "channel-2", "mix-1"],
-      ["send.on", "channel-2", "mix-1"],
-      ["send.level", "channel-2", "mix-2"],
-      ["send.pan", "channel-2", "mix-2"],
-      ["send.on", "channel-2", "mix-2"],
-      ["send.on", "channel-3", "mix-2"],
-      ...["channel-5", "channel-7", "channel-9"].flatMap((source) =>
-        ["mix-1", "mix-2"].flatMap((destination) => [
-          ["send.level", source, destination],
-          ["send.on", source, destination],
-        ]),
-      ),
-      ["send.pan", "fx-1", "mix-2"],
-      ["send.on", "fx-1", "mix-2"],
-      ["send.pan", "fx-2", "mix-1"],
-      ["send.on", "fx-2", "mix-1"],
-      ["send.level", "fx-2", "mix-2"],
-      ["send.pan", "fx-2", "mix-2"],
-      ["send.on", "fx-2", "mix-2"],
-    ] as const
-  ).map(([id, source, destination]): [string, object, unknown] => [id, { source, destination }, id === "send.level" ? -10 : id === "send.pan" ? -17 : false]),
+/** STEREO's single-instance EQ writes. */
+const SINGLE: Case[] = [
+  ["bus.eq.type", { bus: "stereo" }, "peq", 497, 0, "0"],
+  ["bus.eq.type", { bus: "stereo" }, "flex12-geq", 497, 0, "2"],
+  ["bus.eq.on", { bus: "stereo" }, true, 498, 0, "1"],
 ];
 
-describe("F03-G writes evidenced on URX22 (partner follows natively)", () => {
-  it("send one request at the representative on URX22 and refuse it with no request elsewhere", async () => {
-    expect([...PARTNER_FOLLOWS]).toEqual(["URX22"]);
-    expect(URX22_ONLY.filter(([id]) => id.startsWith("send.")).length).toBe(15);
-    // The other 25 partner-linked sends, plus the stereo CH → MIX pans, stay unbound.
-    expect(UNBOUND.filter(([id]) => id.startsWith("send.")).length).toBe(25 + 2);
-    for (const model of models) {
-      for (const [id, target, value, paramId, y, raw, method] of URX22_ONLY) {
-        const label = `${model} ${id} ${JSON.stringify(target)}`;
+/** Writes whose partner does not follow: refused everywhere before any request. */
+const UNBOUND: [string, object, unknown][] = mixes.flatMap(([bus]): [string, object, unknown][] => [
+  ["bus.name", { bus }, "AB"],
+  ["bus.color", { bus }, "red"],
+]);
+
+describe("F03-G writes whose partner follows natively", () => {
+  it("send one request at the representative on every model", async () => {
+    expect([...PARTNER_FOLLOWS]).toEqual([...MODELS]);
+    for (const model of MODELS) {
+      for (const [id, target, value, paramId, y, raw, method] of [...PARTNER_LINKED, ...SINGLE]) {
+        const label = `${model} ${id} ${JSON.stringify(target)} ${JSON.stringify(value)}`;
         const transport = new FakeTransport().script("setNumeric", accepted).script("setText", accepted);
-        const result = writeAny(new OperationContext(transport, model), id, target, value);
-        if (model === "URX22") {
-          await result;
-          expect(transport.calls.length, label).toBe(1);
-          const [call] = transport.calls;
-          expect(call?.address, label).toEqual({ paramId, x: "0", y: `${y}` });
-          expect([call?.method, call?.value], label).toEqual([method ?? "setNumeric", raw]);
-        } else {
-          expect((await failureOf(result))?.code, label).toBe("unsupported_operation");
-          expect(transport.calls, label).toEqual([]);
-        }
+        await writeAny(new OperationContext(transport, model), id, target, value).catch((error: unknown) => {
+          throw new Error(`${label}: ${String(error)}`);
+        });
+        expect(transport.calls.length, label).toBe(1);
+        const [call] = transport.calls;
+        expect(call?.address, label).toEqual({ paramId, x: "0", y: `${y}` });
+        expect([call?.method, call?.value], label).toEqual([method ?? "setNumeric", raw]);
       }
     }
   });
 
-  it("keep the writes without evidence unbound on every model", async () => {
-    for (const model of models) {
+  it("keep the MIX name and color writes unbound on every model", async () => {
+    for (const model of MODELS) {
       for (const [id, target, value] of UNBOUND) {
         const transport = new FakeTransport();
         const label = `${model} ${id} ${JSON.stringify(target)}`;

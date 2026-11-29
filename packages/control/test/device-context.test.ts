@@ -16,8 +16,18 @@ describe("models", () => {
 });
 
 describe("firmware facts (D15)", () => {
-  it("have an entry per model and validate no version until evidence exists", () => {
+  it("have an entry per model and validate only a measured version, exactly, on its own model", () => {
     expect(Object.keys(validatedFirmware).sort()).toEqual([...MODELS].sort());
+    expect(validatedFirmware).toEqual({ URX22: ["1.5.0.1"], URX44: [], URX44V: ["1.5.0.1"] });
+    for (const model of ["URX22", "URX44V"] as const) {
+      expect(firmwareStatus(model, "1.5.0.1"), model).toBe("validated");
+      // No order, prefix or padding inference.
+      for (const version of ["1.5.0.2", "1.5.0.0", "1.5.0", "1.5.0.1.0", " 1.5.0.1", "1.5.0.10", "v1.5.0.1"]) {
+        expect(firmwareStatus(model, version), `${model} ${version}`).toBe("unverified");
+      }
+    }
+    // URX44 takes no version from another model's evidence.
+    expect(firmwareStatus("URX44", "1.5.0.1")).toBe("unverified");
     for (const model of MODELS) {
       expect(firmwareStatus(model, "1.0.0")).toBe("unverified");
       expect(firmwareStatus(model, null)).toBe("unverified");

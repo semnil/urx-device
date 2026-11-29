@@ -3,8 +3,7 @@
 // anchor + 5 + 5i: on/type/Q/frequency/gain at base + 0…4; only low and high
 // have a type. 1-knob On/Type/Level at anchor + 2/3/4. MIX writes have a
 // partner instance (y + 1): they write the representative once on the
-// models in PARTNER_FOLLOWS (F03-G) and stay unbound elsewhere; STEREO
-// writes once.
+// models in PARTNER_FOLLOWS (F03-G); STEREO writes once.
 
 import { BUS_TOKENS } from "./buses.js";
 import { EQ_BANDS, EQ_BAND_FIELDS, EQ_ONE_KNOB_FIELDS, EQ_RULES } from "./eq.js";

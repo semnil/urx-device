@@ -66,11 +66,17 @@ describe("output EQ switches and Flex12GEQ (F07-G)", () => {
         { address: at(ids.link, ids.rep), value: "1" },
       ]);
     }
-    // STEREO EQ Type and EQ On writes await F03-G evidence on every model (the MIX EQ On: partner-writes.test.ts).
-    for (const id of ["bus.eq.type", "bus.eq.on"]) {
-      expect((await failureOf(writeAny(new OperationContext(new FakeTransport(), "URX44"), id, { bus: "stereo" }, id.endsWith("type") ? "peq" : true)))?.code).toBe(
-        "unsupported_operation",
-      );
+    // EQ Type and EQ On writes send their selector or switch once, with no prerequisite read: STEREO at its one
+    // instance, MIX at the representative, whose partner follows natively (F03-G; every model: partner-writes.test.ts).
+    for (const [bus, ids] of Object.entries(BUS)) {
+      for (const [id, paramId, value, wire] of [
+        ["bus.eq.type", ids.type, "peq", "0"],
+        ["bus.eq.on", ids.on, true, "1"],
+      ] as const) {
+        const transport = new FakeTransport().script("setNumeric", accepted);
+        await writeAny(new OperationContext(transport, "URX44"), id, { bus }, value);
+        expect(transport.calls.map(({ address, value: sent }) => ({ address, sent })), `${bus} ${id}`).toEqual([{ address: at(paramId, ids.rep), sent: wire }]);
+      }
     }
     for (const raw of ["1", "3"]) {
       const transport = new FakeTransport().script("getNumeric", read(raw));

@@ -13,7 +13,8 @@ const writeAny = (c: OperationContext, id: string, target: unknown, value: unkno
 async function failureOf(promise: Promise<unknown>) {
   return operationFailureOf(await promise.then(() => undefined, (error: unknown) => error));
 }
-const BUS = { stereo: [498, 0, true], "mix-1": [591, 0, false], "mix-2": [591, 2, false] } as const;
+// A MIX write is the representative's alone: its partner follows natively (F03-G).
+const BUS = { stereo: [498, 0], "mix-1": [591, 0], "mix-2": [591, 2] } as const;
 const FIELDS = [
   ["on", 0, "1", true],
   ["type", 1, "2", "hpf"],
@@ -23,8 +24,8 @@ const FIELDS = [
 ] as const;
 
 describe("output PEQ (F07-P)", () => {
-  it("read and write every band field at anchor + 5 + 5i + field; MIX writes are unbound", async () => {
-    for (const [bus, [anchor, y, writable]] of Object.entries(BUS)) {
+  it("read and write every band field once at anchor + 5 + 5i + field", async () => {
+    for (const [bus, [anchor, y]] of Object.entries(BUS)) {
       for (const [ordinal, band] of EQ_BANDS.entries()) {
         for (const [field, offset, raw, value] of FIELDS) {
           const id = `bus.peq.band.${field}`;
@@ -37,18 +38,12 @@ describe("output PEQ (F07-P)", () => {
           const c = new OperationContext(transport, "URX44");
           const shown = field === "type" && band === "high" ? "lpf" : value;
           expect((await readAny(c, id, target)).value, `${bus} ${band} ${field}`).toBe(shown);
-          const write = writeAny(c, id, target, shown);
+          await writeAny(c, id, target, shown);
           const addressed = { paramId: anchor + 5 + 5 * ordinal + offset, x: "0", y: `${y}` };
-          if (writable) {
-            await write;
-            expect(transport.calls.map(({ address, value: sent }) => ({ address, sent }))).toEqual([
-              { address: addressed, sent: undefined },
-              { address: addressed, sent: raw },
-            ]);
-          } else {
-            expect((await failureOf(write))?.code, `${bus} ${band} ${field} write`).toBe("unsupported_operation");
-            expect(transport.calls.map((call) => call.address)).toEqual([addressed]);
-          }
+          expect(transport.calls.map(({ address, value: sent }) => ({ address, sent })), `${bus} ${band} ${field}`).toEqual([
+            { address: addressed, sent: undefined },
+            { address: addressed, sent: raw },
+          ]);
         }
       }
       for (const [field, offset, raw, value] of [

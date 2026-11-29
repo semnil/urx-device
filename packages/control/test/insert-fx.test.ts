@@ -53,46 +53,33 @@ describe("Insert-FX selector and on (F06-I)", () => {
     }
   });
 
-  it("read the output selectors at STEREO and the MIX representative; write STEREO, and the MIX on switch on URX22, each at its own address", async () => {
-    const at = { stereo: [578, 577, "0", true], "mix-1": [671, 670, "0", false], "mix-2": [671, 670, "2", false] } as const;
+  it("read the output selectors at STEREO and the MIX representative; write each once at its own address on every model", async () => {
+    // A MIX selector or on write is the representative's alone: its partner follows natively (F03-G).
+    const at = { stereo: [578, 577, "0"], "mix-1": [671, 670, "0"], "mix-2": [671, 670, "2"] } as const;
     const sent = (transport: FakeTransport) => transport.calls.map(({ address, value }) => ({ address, value }));
     for (const model of models) {
-      for (const [bus, [type, on, y, writable]] of Object.entries(at)) {
+      for (const [bus, [type, on, y]] of Object.entries(at)) {
         const typeAt = { paramId: type, x: "0", y };
         const onAt = { paramId: on, x: "0", y };
         for (const [token, raw] of Object.entries(OUTPUT)) {
           const transport = new FakeTransport().script("getNumeric", read(raw)).script("setNumeric", accepted);
           const c = new OperationContext(transport, model);
           expect((await readAny(c, "bus.insert-fx.type", { bus })).value, `${model} ${bus} ${token}`).toBe(token);
-          const write = writeAny(c, "bus.insert-fx.type", { bus }, token);
-          if (writable) {
-            await write;
-            expect(sent(transport), `${model} ${bus} ${token}`).toEqual([
-              { address: typeAt, value: undefined },
-              { address: typeAt, value: raw },
-            ]);
-          } else {
-            expect((await failureOf(write))?.code, `${model} ${bus} ${token}`).toBe("unsupported_operation");
-            expect(sent(transport)).toEqual([{ address: typeAt, value: undefined }]);
-          }
+          await writeAny(c, "bus.insert-fx.type", { bus }, token);
+          expect(sent(transport), `${model} ${bus} ${token}`).toEqual([
+            { address: typeAt, value: undefined },
+            { address: typeAt, value: raw },
+          ]);
         }
-        // The MIX on switch's one write is evidenced on URX22 only (F03-G); the MIX selector stays unbound.
-        const onWritable = writable || model === "URX22";
         for (const [value, raw] of [[true, "1"], [false, "0"]] as const) {
           const transport = new FakeTransport().script("getNumeric", read(raw)).script("setNumeric", accepted);
           const c = new OperationContext(transport, model);
           expect((await readAny(c, "bus.insert-fx.on", { bus })).value, `${model} ${bus} on ${raw}`).toBe(value);
-          const write = writeAny(c, "bus.insert-fx.on", { bus }, value);
-          if (onWritable) {
-            await write;
-            expect(sent(transport), `${model} ${bus} on ${raw}`).toEqual([
-              { address: onAt, value: undefined },
-              { address: onAt, value: raw },
-            ]);
-          } else {
-            expect((await failureOf(write))?.code, `${model} ${bus} on ${raw}`).toBe("unsupported_operation");
-            expect(sent(transport)).toEqual([{ address: onAt, value: undefined }]);
-          }
+          await writeAny(c, "bus.insert-fx.on", { bus }, value);
+          expect(sent(transport), `${model} ${bus} on ${raw}`).toEqual([
+            { address: onAt, value: undefined },
+            { address: onAt, value: raw },
+          ]);
         }
       }
       for (const bus of ["fx-1", "fx-2", "stream"]) {
