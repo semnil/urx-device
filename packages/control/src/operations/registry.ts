@@ -104,7 +104,14 @@ import {
   busType,
   channelStereoAssign,
 } from "./buses.js";
-import { busInsertFxOn, busInsertFxType, channelInsertFxOn, channelInsertFxType } from "./insert-fx.js";
+import {
+  busInsertFxOn,
+  busInsertFxParameter,
+  busInsertFxType,
+  channelInsertFxOn,
+  channelInsertFxParameter,
+  channelInsertFxType,
+} from "./insert-fx.js";
 import { busFxParameter, busFxType } from "./fx-return.js";
 import { busEqOn, busEqType, busGeqGain, busGeqLimit, busGeqLink, busGeqOn } from "./output-eq.js";
 import {
@@ -298,6 +305,8 @@ export const settingHandlers: SettingHandlers = {
   "channel.insert-fx.on": channelInsertFxOn,
   "bus.insert-fx.type": busInsertFxType,
   "bus.insert-fx.on": busInsertFxOn,
+  "channel.insert-fx.parameter": channelInsertFxParameter,
+  "bus.insert-fx.parameter": busInsertFxParameter,
   "bus.fx.type": busFxType,
   "bus.fx.parameter": busFxParameter,
   "bus.eq.type": busEqType,

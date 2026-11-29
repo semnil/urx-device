@@ -2,7 +2,7 @@
 // checks and conversions come from the rule, not a restatement of it. Each
 // handler reads or writes its one resolved address once.
 
-import { channelIndex, STEREO_CHANNELS } from "../catalog/channels.js";
+import { channelIndex, MONO_CHANNELS, STEREO_CHANNELS } from "../catalog/channels.js";
 import { NAME_MAX_CODE_POINTS } from "../catalog/channels.js";
 import { isModel } from "../catalog/models.js";
 import { decodeInteger, decodeSwitch, encodeSwitch, nearestStopIndexExact, planOnGridExact } from "../catalog/codecs.js";
@@ -36,6 +36,7 @@ import type {
   PairSettingRule,
   ContextStopsRule,
   FxParameterRule,
+  InsertParameterRule,
   GeqGainRule,
   GridRule,
   PortChoiceRule,
@@ -728,6 +729,160 @@ export function fxParameterSetting<V>(rule: FxParameterRule) {
       staticCheck(resolved.field, resolved.effect, requested);
       const result = plannedWith((await prepare(context, resolved)) as Codec, requested);
       return writeRaw(context, leaf(resolved), result.raw as I64Text, { requested: canonicalRequest(requested), planned: result.planned as V });
+    },
+  };
+}
+
+/**
+ * An Insert-FX effect parameter whose handler is built from `rule` (F06-P-A).
+ * Static checks first: the holder, the expected effect, the parameter, its
+ * band and the value. Each access then reads the holder's selector, which
+ * must equal the effect, and every other holder of the domain in order; a
+ * holder of the same engine with another layout stops it. The parameter is
+ * then one request at the engine. A failed or malformed selector read stops
+ * it with that error.
+ */
+export function insertParameterSetting<V>(rule: InsertParameterRule) {
+  const selector = codecOf(rule.selector);
+  const resolve = (model: string, target: unknown) => {
+    const known = modelOf(model);
+    const keys = rule.holders.kind === "channel" ? ["channel", "effect", "parameter"] : ["bus", "effect", "parameter", "band"];
+    const own = targetOf<{ channel?: unknown; bus?: unknown; effect?: unknown; parameter?: unknown; band?: unknown }>(target, keys);
+    // The domain's holders in check order, and the target's place among them.
+    let holders: ParameterAddress[];
+    let self: number;
+    if (rule.holders.kind === "channel") {
+      const channel = channelIndex(known, own.channel) ?? refuse("invalid_input");
+      if (channel.kind !== "mono") {
+        return refuse("unsupported_operation");
+      }
+      const selectorId = rule.holders.selector;
+      holders = MONO_CHANNELS[known].map((each) => address(selectorId, each - 1));
+      self = MONO_CHANNELS[known].indexOf(own.channel as number);
+    } else {
+      const { known: buses, selectors } = rule.holders;
+      if (typeof own.bus !== "string" || !buses.includes(own.bus)) {
+        return refuse("invalid_input");
+      }
+      const order = buses.filter((bus) => Object.hasOwn(selectors, bus) && selectors[bus] !== undefined);
+      self = order.indexOf(own.bus);
+      if (self < 0) {
+        return refuse("unsupported_operation");
+      }
+      holders = order.map((bus) => {
+        const at = selectors[bus] as { paramId: number; y: number };
+        return address(at.paramId, at.y);
+      });
+    }
+    if (typeof own.effect !== "string" || !rule.knownEffects.includes(own.effect)) {
+      return refuse("invalid_input");
+    }
+    const effect = Object.hasOwn(rule.effects, own.effect) ? rule.effects[own.effect] : undefined;
+    if (effect === undefined) {
+      // A known effect this domain does not take.
+      return refuse("unsupported_operation");
+    }
+    if (typeof own.parameter !== "string" || !rule.knownParameters.includes(own.parameter)) {
+      return refuse("invalid_input");
+    }
+    const field = Object.hasOwn(effect.parameters, own.parameter) ? effect.parameters[own.parameter] : undefined;
+    if (field === undefined) {
+      // A known parameter this effect lacks.
+      return refuse("unsupported_operation");
+    }
+    let slot: number;
+    if ("bands" in field) {
+      // A band parameter names exactly one band.
+      const band = typeof own.band === "string" && rule.bands.includes(own.band) && Object.hasOwn(field.bands, own.band) ? field.bands[own.band] : undefined;
+      slot = band ?? refuse("invalid_input");
+    } else {
+      if (own.band !== undefined) {
+        return refuse("invalid_input");
+      }
+      slot = field.slot;
+    }
+    return { holders, self, token: own.effect, effect, leaf: address(effect.engine, slot), codec: codecOf(field.value) };
+  };
+  const staticPlan = (resolved: ReturnType<typeof resolve>, value: unknown) => {
+    const planned = resolved.codec.plan(value);
+    return planned === undefined || planned === "unsupported" ? refuse("invalid_input") : planned;
+  };
+  /**
+   * The selector reads. With `affected` (a dry run after unsent writes, O13),
+   * an affected type or layout check is reported in `unverified` instead of
+   * refused; its reads are still made.
+   */
+  const prepare = async (
+    context: OperationContext,
+    resolved: ReturnType<typeof resolve>,
+    affected: ReadonlySet<UnverifiedCondition> = new Set(),
+    unverified: UnverifiedCondition[] = [],
+  ): Promise<void> => {
+    const holding = async (at: ParameterAddress) => {
+      const token = selector.decode((await readRawValue(context, at)).raw);
+      return typeof token === "string" ? token : failed("invalid_response");
+    };
+    const typeAffected = affected.has("insert_type_matches");
+    if (typeAffected) {
+      unverified.push("insert_type_matches");
+    }
+    if ((await holding(resolved.holders[resolved.self] as ParameterAddress)) !== resolved.token && !typeAffected) {
+      return failed("precondition_failed");
+    }
+    const layoutAffected = affected.has("insert_layout_compatible");
+    if (layoutAffected) {
+      unverified.push("insert_layout_compatible");
+    }
+    for (const [index, at] of resolved.holders.entries()) {
+      if (index === resolved.self) {
+        continue;
+      }
+      const token = await holding(at);
+      // `none` holds no engine; another family's engine is not this one's.
+      const other = Object.hasOwn(rule.effects, token) ? rule.effects[token] : undefined;
+      if (other !== undefined && other.engine === resolved.effect.engine && other.layout !== resolved.effect.layout && !layoutAffected) {
+        return failed("precondition_failed");
+      }
+    }
+  };
+  return {
+    /** The read's static checks without traffic (holder, effect, parameter and band): its refusal, if any. */
+    check(model: string, target: unknown): void {
+      resolve(model, target);
+    },
+    async read(context: OperationContext, target: unknown): Promise<Reading<V>> {
+      const resolved = resolve(context.model, target);
+      await prepare(context, resolved);
+      return readDecoded(context, resolved.leaf, (raw) => resolved.codec.decode(raw) as V | undefined);
+    },
+    /**
+     * No static plan: the plan needs the live selectors, so a connection-free
+     * preview refuses it after the static checks; `dryRun` performs those reads.
+     */
+    plan(model: string, target: unknown, requested: V): WritePlan<V> {
+      requested = canonicalRequest(requested);
+      staticPlan(resolve(model, target), requested);
+      return refuse("invalid_input");
+    },
+    /** The static checks alone: holder, effect, parameter, band and value. */
+    validate(model: string, target: unknown, requested: V): void {
+      requested = canonicalRequest(requested);
+      staticPlan(resolve(model, target), requested);
+    },
+    dryRun: dryRunOf<V>(async (context, target, requested, affected) => {
+      requested = canonicalRequest(requested);
+      const resolved = resolve(context.model, target);
+      const planned = staticPlan(resolved, requested);
+      const unverified: UnverifiedCondition[] = [];
+      await prepare(context, resolved, affected, unverified);
+      return { requested: canonicalRequest(requested), planned: planned.planned as V, unverified };
+    }),
+    async write(context: OperationContext, target: unknown, requested: V): Promise<WriteResult<V>> {
+      requested = canonicalRequest(requested);
+      const resolved = resolve(context.model, target);
+      const planned = staticPlan(resolved, requested);
+      await prepare(context, resolved);
+      return writeRaw(context, resolved.leaf, planned.raw as I64Text, { requested: canonicalRequest(requested), planned: planned.planned as V });
     },
   };
 }

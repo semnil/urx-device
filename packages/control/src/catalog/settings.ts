@@ -8,7 +8,7 @@ import { BASIC_RULES } from "./basic-rules.js";
 import { DUCKER_RULES } from "./ducker.js";
 import { SEND_RULES } from "./sends.js";
 import { BUS_RULES, CHANNEL_STEREO_ASSIGN_RULE, type BUS_TOKENS } from "./buses.js";
-import { INSERT_FX_RULES, type INSERT_FX_EFFECTS } from "./insert-fx.js";
+import { INSERT_FX_PARAMETER_RULES, INSERT_FX_RULES, type INSERT_FX_BANDS, type INSERT_FX_EFFECTS } from "./insert-fx.js";
 import { FX_RETURN_RULES, type FX_RETURN_EFFECTS } from "./fx-return.js";
 import { OUTPUT_EQ_RULES, type GEQ_BANDS } from "./output-eq.js";
 import { OUTPUT_PEQ_RULES } from "./output-peq.js";
@@ -128,6 +128,8 @@ export const settingDefinitions = frozen({
   "channel.insert-fx.on": { readable: true, writable: true, rule: INSERT_FX_RULES["channel.insert-fx.on"] },
   "bus.insert-fx.type": { readable: true, writable: true, rule: INSERT_FX_RULES["bus.insert-fx.type"] },
   "bus.insert-fx.on": { readable: true, writable: true, rule: INSERT_FX_RULES["bus.insert-fx.on"] },
+  "channel.insert-fx.parameter": { readable: true, writable: true, rule: INSERT_FX_PARAMETER_RULES["channel.insert-fx.parameter"] },
+  "bus.insert-fx.parameter": { readable: true, writable: true, rule: INSERT_FX_PARAMETER_RULES["bus.insert-fx.parameter"] },
   "bus.fx.type": { readable: true, writable: true, rule: FX_RETURN_RULES["bus.fx.type"] },
   "bus.fx.parameter": { readable: true, writable: true, rule: FX_RETURN_RULES["bus.fx.parameter"] },
   "bus.eq.type": { readable: true, writable: true, rule: OUTPUT_EQ_RULES["bus.eq.type"] },
@@ -344,6 +346,28 @@ export interface BusSideBandTarget {
 }
 
 /** One FX-return parameter: the FX bus, the expected effect and the parameter name (F06-F). */
+/** An Insert-FX effect (F06-I), as a parameter's expected effect names it. */
+export type InsertFxEffect = (typeof INSERT_FX_EFFECTS)[number];
+/** A band of a band parameter (F06-M-A). */
+export type InsertFxBand = (typeof INSERT_FX_BANDS)[number];
+/** An Insert-FX parameter value: a number in its unit, a token, a switch, or "-inf" (F06-P). */
+export type InsertFxParameterValue = number | string | boolean;
+
+/** A mono channel's Insert-FX parameter (F06-P-A): the expected effect and the parameter. */
+export interface ChannelInsertParameterTarget {
+  readonly channel: number;
+  readonly effect: InsertFxEffect;
+  readonly parameter: string;
+}
+
+/** An output's Insert-FX parameter (F06-P-A), with the band of a band parameter. */
+export interface BusInsertParameterTarget {
+  readonly bus: (typeof BUS_TOKENS)[number];
+  readonly effect: InsertFxEffect;
+  readonly parameter: string;
+  readonly band?: InsertFxBand;
+}
+
 export interface FxParameterTarget {
   readonly bus: (typeof BUS_TOKENS)[number];
   readonly effect: FxReturnType;
@@ -507,6 +531,8 @@ export interface SettingTypes {
   "channel.insert-fx.on": { target: ChannelTarget; value: boolean };
   "bus.insert-fx.type": { target: BusTarget; value: InsertFxType };
   "bus.insert-fx.on": { target: BusTarget; value: boolean };
+  "channel.insert-fx.parameter": { target: ChannelInsertParameterTarget; value: InsertFxParameterValue };
+  "bus.insert-fx.parameter": { target: BusInsertParameterTarget; value: InsertFxParameterValue };
   "bus.fx.type": { target: BusTarget; value: FxReturnType };
   "bus.fx.parameter": { target: FxParameterTarget; value: FxParameterValue };
   "bus.eq.type": { target: BusTarget; value: OutputEqType };

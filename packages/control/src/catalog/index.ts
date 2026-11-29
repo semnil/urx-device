@@ -30,7 +30,7 @@ export { BASIC_RULES } from "./basic-rules.js";
 export { DUCKER_RULES } from "./ducker.js";
 export { SEND_RULES } from "./sends.js";
 export { BUS_RULES, BUS_TOKENS, CHANNEL_STEREO_ASSIGN_RULE } from "./buses.js";
-export { INSERT_FX_EFFECTS, INSERT_FX_RULES } from "./insert-fx.js";
+export { INSERT_FX_BANDS, INSERT_FX_EFFECTS, INSERT_FX_PARAMETER_RULES, INSERT_FX_RULES } from "./insert-fx.js";
 export { FX_RETURN_EFFECTS, FX_RETURN_RULES } from "./fx-return.js";
 export { GEQ_BANDS, OUTPUT_EQ_RULES } from "./output-eq.js";
 export { OUTPUT_PEQ_RULES } from "./output-peq.js";
@@ -80,6 +80,9 @@ export type {
   ContextStopsRule,
   FxEffectRule,
   FxParameterRule,
+  InsertEffectRule,
+  InsertParameterField,
+  InsertParameterRule,
   BusBandSettingRule,
   OutputSideSettingRule,
   OutputSettingRule,
@@ -140,6 +143,11 @@ export type {
   BusTarget,
   BusType,
   InsertFxType,
+  InsertFxEffect,
+  InsertFxBand,
+  InsertFxParameterValue,
+  ChannelInsertParameterTarget,
+  BusInsertParameterTarget,
   FxParameterTarget,
   FxParameterValue,
   FxReturnType,

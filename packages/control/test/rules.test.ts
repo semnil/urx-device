@@ -8,7 +8,7 @@ import { MONO_CHANNELS, STEREO_CHANNELS } from "../src/catalog/channels.js";
 import { BASIC_RULES } from "../src/catalog/basic-rules.js";
 import { DUCKER_RULES } from "../src/catalog/ducker.js";
 import { BUS_RULES, CHANNEL_STEREO_ASSIGN_RULE } from "../src/catalog/buses.js";
-import { INSERT_FX_RULES } from "../src/catalog/insert-fx.js";
+import { INSERT_FX_PARAMETER_RULES, INSERT_FX_RULES } from "../src/catalog/insert-fx.js";
 import { FX_RETURN_RULES } from "../src/catalog/fx-return.js";
 import { OUTPUT_EQ_RULES } from "../src/catalog/output-eq.js";
 import { OUTPUT_PEQ_RULES } from "../src/catalog/output-peq.js";
@@ -38,7 +38,7 @@ const ruled = Object.entries(settingDefinitions as Record<string, SettingDefinit
 
 const allRules: Record<string, SettingRule> = {
   ...BASIC_RULES,
-  ...DYNAMICS_RULES, ...EQ_RULES, ...SSMCS_RULES, ...DUCKER_RULES, ...SEND_RULES, ...BUS_RULES, "channel.stereo-assign": CHANNEL_STEREO_ASSIGN_RULE, ...INSERT_FX_RULES, ...FX_RETURN_RULES, ...OUTPUT_EQ_RULES, ...OUTPUT_PEQ_RULES, ...STREAM_DELAY_RULES, ...OUTPUT_SOURCE_RULES, ...MONITOR_RULES, ...CUE_RULES, ...OSCILLATOR_RULES, ...DEVICE_RULES, ...KNOB_RULES, ...INTEGRATION_RULES, ...SCENE_RECORDER_RULES };
+  ...DYNAMICS_RULES, ...EQ_RULES, ...SSMCS_RULES, ...DUCKER_RULES, ...SEND_RULES, ...BUS_RULES, "channel.stereo-assign": CHANNEL_STEREO_ASSIGN_RULE, ...INSERT_FX_RULES, ...INSERT_FX_PARAMETER_RULES, ...FX_RETURN_RULES, ...OUTPUT_EQ_RULES, ...OUTPUT_PEQ_RULES, ...STREAM_DELAY_RULES, ...OUTPUT_SOURCE_RULES, ...MONITOR_RULES, ...CUE_RULES, ...OSCILLATOR_RULES, ...DEVICE_RULES, ...KNOB_RULES, ...INTEGRATION_RULES, ...SCENE_RECORDER_RULES };
 
 /** The channel and band rules; send and bus rules, addressed per route or bus, have their own tests. */
 const addressed = ruled.flatMap(([id, rule]) =>

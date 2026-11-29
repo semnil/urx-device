@@ -11,10 +11,11 @@ import { previewSetting, readSetting, writeSetting, type ReadArgs } from "../src
 import { FakeTransport } from "./fake-transport.js";
 
 // Type-level checks: each line marked @ts-expect-error must fail to compile.
-type ChannelId = Exclude<Extract<SettingId, `channel.${string}`>, `${string}.band.${string}`>;
+// The channel settings whose target is the channel alone: not a band one, nor an Insert-FX parameter (it also names an effect and a parameter).
+type ChannelId = Exclude<Extract<SettingId, `channel.${string}`>, `${string}.band.${string}` | "channel.insert-fx.parameter">;
 // The catalog's channel settings, filtered by name only (band settings take a band):
 // every one accepts a plain channel target.
-const channelIds = settingIds().filter((id): id is ChannelId => id.startsWith("channel.") && !id.includes(".band."));
+const channelIds = settingIds().filter((id): id is ChannelId => id.startsWith("channel.") && !id.includes(".band.") && id !== "channel.insert-fx.parameter");
 
 describe("registry argument types", () => {
   it("bind each ID to its own target and value", () => {
