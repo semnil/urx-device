@@ -315,6 +315,17 @@ describe("Console Lock write guard (F20-L-A)", () => {
     const t = new FakeTransport();
     t.activation = new OperationFailureError({ code: "device_rejected", phase: "response", progress: null });
     expect((await failureOf(ConsoleLockGuard.open(new OperationContext(t, "URX44"))))?.beforeCancel).toBeUndefined();
+    // An owner that cannot be created: none met before a cancellation that came first, nothing marked without one.
+    for (const cancelFirst of [true, false]) {
+      const unowned = new FakeTransport();
+      const context = new OperationContext(unowned, "URX44");
+      unowned.createOperation = () => {
+        throw new Error("adapter failure");
+      };
+      if (cancelFirst) context.cancel("interrupted");
+      const failure = await failureOf(ConsoleLockGuard.open(context));
+      expect([failure?.code, failure?.beforeCancel], `cancelled first: ${cancelFirst}`).toEqual(["internal_error", cancelFirst ? 0 : undefined]);
+    }
   });
 
   it("keep a cancelled registration's mark in the opening's failure", async () => {

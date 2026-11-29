@@ -52,7 +52,7 @@ export class ConsoleLockGuard implements WriteGuard {
     try {
       operation = context.transport.createOperation();
     } catch {
-      throw new OperationFailureError({ code: "internal_error", phase: "admission", progress: null });
+      throw ordered(context, { code: "internal_error", phase: "admission", progress: null }, [nextMoment()]);
     }
     const guard = new ConsoleLockGuard(context.transport, operation);
     try {
