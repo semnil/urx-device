@@ -53,12 +53,21 @@ export interface OperationFailure<P = unknown> {
   /** A cause found after `code` had stopped the operation; absent when there is none. */
   readonly later?: LaterCause;
   /**
-   * Set where the failure is the owner's cancellation, reported with its
-   * stopping cause as `code`: nothing failed of its own. `failureOf` sets it
-   * for a cancelled request, and a transport adapter for a subscription
-   * lifecycle its cancellation stopped (`TransportSubscription`).
+   * Set where the failure is the operation's cancellation — its owner's, or a
+   * guard's latched stop — reported with its first stopping cause as `code`:
+   * nothing failed of its own. `failureOf` sets it for a cancelled request,
+   * and a transport adapter for a subscription lifecycle its cancellation
+   * stopped (`TransportSubscription`).
    */
   readonly cancelled?: true;
+  /**
+   * Set where the operation met this failure, and its `later`, before its
+   * owner cancelled the context, though it reports them after that
+   * cancellation, having first released what it held
+   * (`ConsoleLockGuard.open`): an owner that records its cancellation when it
+   * asks for it reports this failure first (E3).
+   */
+  readonly beforeCancel?: true;
 }
 
 /** The single failure type of shared operations (K3-B). */
@@ -75,14 +84,16 @@ export class OperationFailureError<P = unknown> extends Error {
 
 /**
  * The marks a failure carries beyond its code, phase and progress (`later`,
- * `cancelled`), for an operation that reports the same failure with its own
- * progress: spread into the new failure, they keep a cancellation told apart
- * from a failure of its own and keep the cause found after the stop.
+ * `cancelled`, `beforeCancel`), for an operation that reports the same
+ * failure with its own progress: spread into the new failure, they keep a
+ * cancellation told apart from a failure of its own, keep the cause found
+ * after the stop, and keep a failure met before the owner's cancellation.
  */
-export function marksOf(failure: OperationFailure | undefined): Pick<OperationFailure, "later" | "cancelled"> {
+export function marksOf(failure: OperationFailure | undefined): Pick<OperationFailure, "later" | "cancelled" | "beforeCancel"> {
   return {
     ...(failure?.later === undefined ? {} : { later: failure.later }),
     ...(failure?.cancelled === true ? { cancelled: true as const } : {}),
+    ...(failure?.beforeCancel === true ? { beforeCancel: true as const } : {}),
   };
 }
 

@@ -41,7 +41,9 @@ export class ConsoleLockGuard implements WriteGuard {
    * registration's own cleanup settled — the transport's unregistration of
    * what it had registered, a cancelled registration's automatic one among
    * them — is the failure's `later`, unless the registration's failure
-   * already carries one (`cleanupFailureOf`).
+   * already carries one (`cleanupFailureOf`). Where the owner cancels
+   * `context` while the guard releases itself after a failure of its own,
+   * the failure is marked `beforeCancel`: it was met before that cancellation.
    */
   static async open(context: OperationContext): Promise<ConsoleLockGuard> {
     let operation: TransportOperation;
@@ -56,18 +58,22 @@ export class ConsoleLockGuard implements WriteGuard {
       await guard.#subscription.activate();
     } catch (error) {
       // The failed registration is the first failure; a failing release is reported beside it.
+      const cancelledBefore = context.cancelled;
       const cleanup = await guard.release().then(
         () => null,
         (failure: unknown) => operationFailureOf(failure)?.code ?? "internal_error",
       );
       const failure = operationFailureOf(error);
       const unregistration = failure?.later === undefined ? cleanupFailureOf(failure?.progress) : undefined;
+      // An owner's cancellation that came while the guard released itself came after the failure it reports.
+      const beforeCancel = !cancelledBefore && context.cancelled && failure?.cancelled !== true;
       throw new OperationFailureError({
         code: failure?.code ?? "internal_error",
         phase: failure?.phase ?? "admission",
         progress: cleanup === null ? null : { cleanup },
         ...marksOf(failure),
         ...(unregistration === undefined ? {} : { later: unregistration }),
+        ...(beforeCancel ? { beforeCancel: true as const } : {}),
       });
     }
     return guard;
@@ -183,7 +189,7 @@ export class ConsoleLockGuard implements WriteGuard {
     }
     this.#stop = cause;
     for (const context of this.#attached) {
-      context.cancel(cause);
+      context.latch(cause);
     }
   }
 }

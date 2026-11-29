@@ -294,6 +294,27 @@ describe("Console Lock write guard (F20-L-A)", () => {
   });
 
   // The registration's cancellation mark survives the guard's own report of it, its release failing or not.
+  it("mark a registration's failure met before the owner cancelled while the guard released itself (E3)", async () => {
+    const opened = async (stop: (context: OperationContext) => void, when: "before" | "releasing") => {
+      const t = new FakeTransport();
+      t.activation = new OperationFailureError({ code: "device_rejected", phase: "response", progress: null });
+      const context = new OperationContext(t, "URX44");
+      if (when === "before") stop(context);
+      else t.onRelease = () => stop(context);
+      return failureOf(ConsoleLockGuard.open(context));
+    };
+    const cancel = (context: OperationContext) => context.cancel("interrupted");
+    const latch = (context: OperationContext) => context.latch("precondition_failed");
+    expect(await opened(cancel, "releasing")).toEqual({ code: "device_rejected", phase: "response", progress: null, beforeCancel: true });
+    // The owner's cancellation before the failure, and a stop that is not the owner's, mark nothing.
+    expect((await opened(cancel, "before"))?.beforeCancel).toBeUndefined();
+    expect((await opened(latch, "releasing"))?.beforeCancel).toBeUndefined();
+    // Nothing cancelled: nothing marked.
+    const t = new FakeTransport();
+    t.activation = new OperationFailureError({ code: "device_rejected", phase: "response", progress: null });
+    expect((await failureOf(ConsoleLockGuard.open(new OperationContext(t, "URX44"))))?.beforeCancel).toBeUndefined();
+  });
+
   it("keep a cancelled registration's mark in the opening's failure", async () => {
     for (const release of [undefined, new Error("adapter failure")]) {
       for (const [rejection, mark] of [
