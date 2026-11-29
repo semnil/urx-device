@@ -1,11 +1,11 @@
 // Bus rules (F05-B): master on/fader/balance, MIX type and Pan Link, STEREO
 // assignments and identity, x 0 at each bus's representative y. MIX on,
 // fader, balance, type, name and color have a partner instance (y + 1) and
-// the STREAM identity another slot (y 1). MIX on, fader and balance and the
-// STREAM name and color write the representative once on the models in
-// PARTNER_FOLLOWS, where the partner follows natively (F03-G); elsewhere, and
-// for MIX type, name and color on every model, the write stays unbound. The
-// channel STEREO assignment is a channel setting.
+// the STREAM identity another slot (y 1). MIX on, fader, balance and type and
+// the STREAM name and color write the representative once on the models in
+// PARTNER_FOLLOWS, where the partner follows natively (F03-G). A MIX name or
+// color write does not move the partner, so it stays unbound on every model.
+// The channel STEREO assignment is a channel setting.
 
 import { CHANNEL_COLORS, FADER_LEVEL_RULE, NAME_MAX_CODE_POINTS, PAN_RULE } from "./channels.js";
 import { frozen } from "./frozen.js";
@@ -50,7 +50,7 @@ export const BUS_RULES = frozen({
   "bus.on": bus({ ...master(582, 675, 338, PARTNER_FOLLOWS), ...monitor(723) }, { kind: "switch" }),
   "bus.fader": bus({ ...master(581, 674, 337, PARTNER_FOLLOWS), ...monitor(724) }, FADER_LEVEL_RULE),
   "bus.balance": bus(master(583, 676, 339, PARTNER_FOLLOWS), PAN_RULE),
-  "bus.type": bus(mixOnly(587, false), { kind: "choice", choices: ["vari", "fixed"] }),
+  "bus.type": bus(mixOnly(587, PARTNER_FOLLOWS), { kind: "choice", choices: ["vari", "fixed"] }),
   "bus.pan-link": bus(mixOnly(589, true), { kind: "switch" }),
   "bus.stereo-assign": bus(
     {

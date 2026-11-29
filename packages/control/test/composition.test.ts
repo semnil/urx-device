@@ -92,8 +92,12 @@ describe("CURRENT composition (K36, F18)", () => {
       expect(new Set(all).size, model).toBe(all.length);
       expect(plan.steps.length + plan.omissions.length).toBeLessThanOrEqual(PLAN_ITEM_LIMIT);
       const omitted = (setting: SettingId) => plan.omissions.filter((o) => o.setting === setting).map((o) => o.reason);
-      // Writes awaiting evidence and read-only settings are known omissions, not steps.
-      expect(new Set(omitted("bus.type")), model).toEqual(new Set(["not_writable"]));
+      // The MIX type is a phase 1 step at each MIX bus, ahead of the sends it resets (F03-G: one write each).
+      expect(omitted("bus.type"), model).toEqual([]);
+      expect(plan.steps.filter((s) => s.setting === "bus.type").map((s) => [s.phase, (s.target as { bus: string }).bus]), model).toEqual([
+        [1, "mix-1"],
+        [1, "mix-2"],
+      ]);
       // The link is a phase 1 step at each pair's primary, ahead of the pair's PAN/BAL.
       const links = plan.steps.filter((s) => s.setting === "channel.stereo-link");
       expect(omitted("channel.stereo-link"), model).toEqual([]);
@@ -106,11 +110,11 @@ describe("CURRENT composition (K36, F18)", () => {
         expect(stepAt("channel.pan-mode", channel), `${model} CH${channel}`).toBeGreaterThan(-1);
         expect(stepAt("channel.stereo-link", channel), `${model} CH${channel}`).toBeLessThan(stepAt("channel.pan-mode", channel));
       }
-      // The MIX fader's one write is evidenced on URX22 only (F03-G): a step there, an omission elsewhere.
+      // The MIX fader's one write is evidenced on every model (F03-G): a step, never an omission.
       const mixFader = (entries: readonly { setting: string; target: unknown }[]) =>
         entries.some((e) => e.setting === "bus.fader" && (e.target as { bus: string }).bus === "mix-1");
-      expect(mixFader(plan.steps), model).toBe(model === "URX22");
-      expect(mixFader(plan.omissions), model).toBe(model !== "URX22");
+      expect(mixFader(plan.steps), model).toBe(true);
+      expect(mixFader(plan.omissions), model).toBe(false);
       expect(plan.steps.some((s) => s.setting === "bus.fader" && (s.target as { bus: string }).bus === "stereo")).toBe(true);
       expect(new Set(omitted("device.brightness"))).toEqual(new Set(["excluded_by_scope"]));
       // F18-G-A: every bus's file EQ Type here is PEQ, so no GEQ setting is a step. STEREO's non-20 Hz gains are
@@ -135,9 +139,9 @@ describe("CURRENT composition (K36, F18)", () => {
         expect(new Set(omitted(setting)), `${model} ${setting}`).toEqual(new Set(["not_writable"]));
         const skipped = plan.omissions.filter((o) => o.setting === setting).map((o) => (o.target as { bus: string }).bus);
         expect(skipped.slice(0, 2), `${model} ${setting}`).toEqual(["mix-1", "mix-2"]);
-        // STREAMING's one write is evidenced on URX22 only (F03-G): a step there, an omission elsewhere.
-        expect(stepped.some(([, bus]) => bus === "stream"), `${model} ${setting}`).toBe(model === "URX22");
-        expect(skipped.includes("stream"), `${model} ${setting}`).toBe(model !== "URX22");
+        // STREAMING's one write is evidenced on every model (F03-G): a step, never an omission.
+        expect(stepped.some(([, bus]) => bus === "stream"), `${model} ${setting}`).toBe(true);
+        expect(skipped.includes("stream"), `${model} ${setting}`).toBe(false);
       }
       // Every catalog setting is in a phase or excluded.
       const covered = new Set<string>([...PHASES.flatMap((p) => p.settings), ...Object.keys(EXCLUDED)]);
@@ -220,41 +224,20 @@ describe("CURRENT composition (K36, F18)", () => {
     }
   });
 
-  it("plan on URX22 only the MIX sends whose one write was measured, whatever the file's Pan Link (F03-G)", () => {
-    const measured = [
-      "send.level channel-1 mix-1",
-      "send.level channel-1 mix-2",
-      "send.level channel-2 mix-1",
-      "send.pan channel-1 mix-1",
-      "send.pan channel-1 mix-2",
-      "send.on channel-1 mix-1",
-      "send.on channel-1 mix-2",
-      "send.level channel-3 mix-1",
-      "send.level channel-3 mix-2",
-      "send.on channel-3 mix-1",
-      "send.level fx-1 mix-1",
-      "send.level fx-1 mix-2",
-      "send.level fx-2 mix-1",
-      "send.pan fx-1 mix-1",
-      "send.on fx-1 mix-1",
-    ].sort();
+  it("plan every MIX send's level, pan and on on every model, whatever the file's Pan Link (F03-G)", () => {
     const toMix = (row: { setting: string; target: object }) =>
       ["send.level", "send.pan", "send.on"].includes(row.setting) && `${(row.target as { destination?: string }).destination}`.startsWith("mix-");
-    const name = (row: { setting: string; target: object }) => {
-      const { source, destination } = row.target as { source: string; destination: string };
-      return `${row.setting} ${source} ${destination}`;
-    };
-    for (const link of [0, 1]) {
-      const plan = planCurrent(synthesize("URX22", { "589:0": link, "589:2": link }), "URX22");
-      expect(plan.steps.filter(toMix).map(name).sort(), `Pan Link ${link}`).toEqual(measured);
-      const omitted = plan.omissions.filter(toMix);
-      expect(new Set(omitted.map((o) => o.reason)), `Pan Link ${link}`).toEqual(new Set(["not_writable"]));
-      // URX22's 6 channels' and 2 FX returns' level, pan and on to 2 MIX buses, less the measured ones.
-      expect(omitted.length + measured.length, `Pan Link ${link}`).toBe(8 * 3 * 2);
-    }
-    // Elsewhere no partner-linked MIX send is a step.
-    for (const model of ["URX44", "URX44V"] as const) {
-      expect(planCurrent(synthesize(model), model).steps.filter(toMix), model).toEqual([]);
+    // Each model's channels and the 2 FX returns, level, pan and on, to 2 MIX buses.
+    for (const [model, sources] of [
+      ["URX22", 6 + 2],
+      ["URX44", 8 + 2],
+      ["URX44V", 8 + 2],
+    ] as const) {
+      for (const link of [0, 1]) {
+        const plan = planCurrent(synthesize(model, { "589:0": link, "589:2": link }), model);
+        expect(plan.steps.filter(toMix).length, `${model} Pan Link ${link}`).toBe(sources * 3 * 2);
+        expect(plan.omissions.filter(toMix), `${model} Pan Link ${link}`).toEqual([]);
+      }
     }
   });
 
@@ -340,8 +323,12 @@ describe("CURRENT composition (K36, F18)", () => {
 
   it("take a caller's earlier unsent writes in a dry run, and add the import's own to them (O13)", async () => {
     for (const model of models) {
-      // STEREO's GEQ bank is the file's; the file writes no EQ Type before STEREO's GEQ steps.
-      const plan = planCurrent(synthesize(model, { "497:0": 2 }), model);
+      // STEREO's GEQ bank is the file's. The file writes STEREO's EQ Type before its GEQ steps; `plan` takes that
+      // write out, so that only a caller's earlier write can leave the steps' EQ Type check unverified.
+      const full = planCurrent(synthesize(model, { "497:0": 2 }), model);
+      const ownType = (s: { setting: string; target: unknown }) => s.setting === "bus.eq.type" && (s.target as { bus: string }).bus === "stereo";
+      expect(full.steps.filter(ownType).length, model).toBe(1);
+      const plan = { ...full, steps: full.steps.filter((s) => !ownType(s)) };
       // The lock off, the file's rate, FX 1 and FX 2 holding the file's effects, and STEREO on Flex12GEQ.
       class Unit extends FakeTransport {
         override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
@@ -350,17 +337,21 @@ describe("CURRENT composition (K36, F18)", () => {
           return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
         }
       }
-      const preview = async (pending?: PendingEffects) => {
+      const preview = async (pending?: PendingEffects, steps: typeof full = plan) => {
         const unit = new Unit();
         const context = new OperationContext(unit, model);
         const guard = await ConsoleLockGuard.open(context);
-        const result = await applyCurrent(context, plan, { guard, dryRun: true, pending });
+        const result = await applyCurrent(context, steps, { guard, dryRun: true, pending });
         await guard.release();
         expect(result.error, model).toBeNull();
         expect(unit.calls.filter((c) => c.method.startsWith("set")), model).toEqual([]);
         return result.steps.filter((s) => s.setting.startsWith("bus.geq.") && (s.target as { bus: string }).bus === "stereo");
       };
-      // Alone, STEREO's GEQ steps check the EQ Type the device holds.
+      // With the file's own EQ Type write, which a dry run does not send, STEREO's GEQ steps cannot check it.
+      const own = await preview(undefined, full);
+      expect(own.length, model).toBeGreaterThan(0);
+      expect(own.every((s) => s.unverified.includes("geq_type_selected")), model).toBe(true);
+      // Without it, alone, they check the EQ Type the device holds.
       const alone = await preview();
       expect(alone.length, model).toBeGreaterThan(0);
       expect(alone.some((s) => s.unverified.includes("geq_type_selected")), model).toBe(false);

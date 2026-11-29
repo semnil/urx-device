@@ -211,24 +211,15 @@ export interface ChannelBandSettingRule {
 /**
  * One send route family: its parameter ID is base + stride × b for the
  * zero-based destination index b, at y the source's index (mono N − 1, the
- * fixed stereo position, or FX number − 1). `write` is false where the design
- * leaves the write unbound (a read-only field, or a write multiplicity that
- * awaits evidence under F03-G).
+ * fixed stereo position, or FX number − 1). `write` is false for a read-only
+ * field.
  */
-/**
- * A write gate for some sends of a route only (F03-G): per model, the sends
- * as [source index y, destination number] whose one representative write
- * was measured to move the partner; every other send of the route stays
- * unbound on that model, and every send on the models not listed.
- */
-export type SendInstanceGate = { readonly [model: string]: readonly (readonly [y: number, destination: number])[] };
-
 export interface SendRoute {
   readonly from: "mono" | "stereo" | "fx";
   readonly to: "mix" | "fx";
   readonly base: number;
   readonly stride: number;
-  readonly write: WriteGate | SendInstanceGate;
+  readonly write: WriteGate;
 }
 
 /**
@@ -247,7 +238,8 @@ export interface SendSettingRule {
 /**
  * A bus setting: the target names one bus token. A known bus without an
  * address has no such field (unsupported); `write` is false where the design
- * leaves the write unbound (an F03-G instance count that awaits evidence).
+ * leaves the write unbound (under F03-G, where one write of the
+ * representative does not move its partner).
  */
 export interface BusSettingRule {
   readonly target: "bus";

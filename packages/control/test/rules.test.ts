@@ -257,11 +257,11 @@ describe("every read-only setting exposes no write path", () => {
     }
   });
 
-  it("sends nothing from a direct write where every target's write is unbound", async () => {
+  it("sends nothing from a direct write to a target whose write is unbound", async () => {
+    // The MIX name and color: a write of the representative does not move the partner (F03-G).
     for (const [id, target, value] of [
-      // send.pan and bus.eq.on bind some targets on URX22 (partner-writes.test.ts).
-      ["bus.type", { bus: "mix-1" }, "fixed"],
-      ["bus.eq.type", { bus: "stereo" }, "peq"],
+      ["bus.name", { bus: "mix-1" }, "AB"],
+      ["bus.color", { bus: "mix-2" }, "red"],
     ] as const) {
       for (const model of ["URX22", "URX44", "URX44V"] as const) {
         const none = new FakeTransport();

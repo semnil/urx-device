@@ -18,24 +18,18 @@ async function failureOf(promise: Promise<unknown>) {
 }
 
 type Field = "on" | "level" | "pan" | "tap";
-/** The F05-S address table: [base a for b = 0, stride, offsets level/pan/on/tap, writable fields]. */
+/**
+ * The F05-S address table: [base a for b = 0, stride, offsets level/pan/on/tap,
+ * writable fields]. A CH → MIX or FX → MIX level, pan or on write is the
+ * representative's alone on every model: its partner follows natively (F03-G).
+ */
 const FAMILY = {
-  "mono-mix": {
-    a: 146,
-    stride: 12,
-    offsets: { level: 0, pan: 1, on: 2, tap: 5 },
-    writes: ["tap"],
-    urx22: { level: ["0 1", "0 2", "1 1"], pan: ["0 1", "0 2"], on: ["0 1", "0 2"] },
-  },
-  "stereo-mix": { a: 273, stride: 12, offsets: { level: 0, pan: 1, on: 2, tap: 5 }, writes: ["tap"], urx22: { level: ["0 1", "0 2"], on: ["0 1"] } },
-  "mono-fx": { a: 193, stride: 4, offsets: { level: 1, on: 3, tap: 0 }, writes: ["level", "on"], urx22: {} },
-  "stereo-fx": { a: 320, stride: 4, offsets: { level: 1, on: 3, tap: 0 }, writes: ["level", "on"], urx22: {} },
-  "fx-mix": { a: 342, stride: 10, offsets: { level: 1, pan: 2, on: 3, tap: 0 }, writes: ["tap"], urx22: { level: ["0 1", "0 2", "1 1"], pan: ["0 1"], on: ["0 1"] } },
-} as const satisfies Record<
-  string,
-  // `urx22`: per field, the sends ("y MIX-number") whose one representative write was measured on URX22 only (F03-G).
-  { a: number; stride: number; offsets: { [F in Field]?: number }; writes: readonly Field[]; urx22: { readonly [F in Field]?: readonly string[] } }
->;
+  "mono-mix": { a: 146, stride: 12, offsets: { level: 0, pan: 1, on: 2, tap: 5 }, writes: ["level", "pan", "on", "tap"] },
+  "stereo-mix": { a: 273, stride: 12, offsets: { level: 0, pan: 1, on: 2, tap: 5 }, writes: ["level", "pan", "on", "tap"] },
+  "mono-fx": { a: 193, stride: 4, offsets: { level: 1, on: 3, tap: 0 }, writes: ["level", "on"] },
+  "stereo-fx": { a: 320, stride: 4, offsets: { level: 1, on: 3, tap: 0 }, writes: ["level", "on"] },
+  "fx-mix": { a: 342, stride: 10, offsets: { level: 1, pan: 2, on: 3, tap: 0 }, writes: ["level", "pan", "on", "tap"] },
+} as const satisfies Record<string, { a: number; stride: number; offsets: { [F in Field]?: number }; writes: readonly Field[] }>;
 const sample: Record<Field, [string, unknown]> = { on: ["1", true], level: ["-1234", -12.34], pan: ["-63", -63], tap: ["1", "pre"] };
 
 /** Every send of a model: [source, destination, family, y, b]. */
@@ -84,16 +78,13 @@ describe("sends (F05-S)", () => {
     }
   });
 
-  it("write only the single-address fields, once each; every other write is unsupported without traffic", async () => {
-    // Fifteen sends are measured on URX22; every other partner-linked send stays unbound.
-    expect(Object.values(FAMILY).flatMap(({ urx22 }) => Object.values(urx22 as Record<string, readonly string[]>).flat()).length).toBe(15);
+  it("write every writable field once at its representative on every model; the CH → FX tap is unsupported without traffic", async () => {
     const values: Record<Field, [unknown, string]> = { on: [false, "0"], level: [-12.34, "-1234"], pan: [10, "10"], tap: ["post", "0"] };
     for (const model of models) {
       for (const [source, destination, family, y, b] of sends(model)) {
-        const { a, stride, offsets, writes, urx22 } = FAMILY[family];
+        const { a, stride, offsets, writes } = FAMILY[family];
         for (const field of ["on", "level", "pan", "tap"] as const) {
-          const measured = (urx22 as { readonly [F in Field]?: readonly string[] })[field] ?? [];
-          const bound = (writes as readonly Field[]).includes(field) || (model === "URX22" && measured.includes(`${y} ${b + 1}`));
+          const bound = (writes as readonly Field[]).includes(field);
           const offset = (offsets as { [F in Field]?: number })[field];
           const transport = new FakeTransport().script("setNumeric", accepted);
           transport.timers = false;
