@@ -8,7 +8,7 @@ export type { LaterCause, OperationCause, OperationFailure, OperationPhase } fro
 export { validateNameRead, validateNumericRead, validatePost, validateTextRead } from "./native.js";
 export type * from "./native.js";
 export { decodeFileSetting, dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, settingHandlers, storedValueDecoder, validateSetting, writeAddressesOf, writeSetting } from "./registry.js";
-export type { HeldValue } from "./rules.js";
+export type { HeldValue, StoredValue } from "./rules.js";
 export type { DecimalWriteArgs, ReadHandler, SettingHandlers, WriteHandler } from "./registry.js";
 export type * from "./results.js";
 export type * from "./transport.js";

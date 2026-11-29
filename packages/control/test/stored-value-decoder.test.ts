@@ -1,8 +1,10 @@
-// The decoding of a stored value at a setting's read address without traffic
-// (storedValueDecoder), for a notification of that address: the same value a
-// read of that stored value gives, for every setting a file value can stand
-// for, every FX-return parameter (a REV-X time by its Room Size) and every
-// Insert-FX parameter; a target the read refuses is refused alike.
+// The decoding of a stored value as a notification of a setting's read
+// address carries it, without traffic (storedValueDecoder): the same value a
+// read of that stored value gives, for every located setting (a name's text
+// and its numeric preset index apart), every FX-return parameter (a REV-X
+// time by its Room Size) and every Insert-FX parameter; a value of the kind
+// the read does not take decodes to nothing, and a target the read refuses
+// is refused alike.
 
 import { describe, expect, it } from "vitest";
 import { MONO_CHANNELS } from "../src/catalog/channels.js";
@@ -15,11 +17,14 @@ import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import * as operations from "../src/operations/index.js";
 import { readSetting, settingHandlers, storedValueDecoder, type ReadArgs } from "../src/operations/registry.js";
+import type { StoredValue } from "../src/operations/rules.js";
 import { FakeTransport } from "./fake-transport.js";
 
 const CANDIDATES = ["0", "1", "2", "3", "4", "6", "24", "50", "57", "60", "92", "93", "100", "200", "256", "288", "512", "768", "1000", "1024", "1792", "32768", "4294967295", "-600", "-1000", "-5400", "48000"];
 const TEXTS = ["Name", "0001", "001", "01", "1", ""];
 const NONE = "4294967295";
+/** The settings whose read takes a name: received text, or a numeric preset index. */
+const NAMES: readonly SettingId[] = ["channel.name", "bus.name"];
 
 /** A unit answering each numeric read from `values` by "paramId:y", the rest with `fallback(paramId)`. */
 class Unit extends FakeTransport {
@@ -61,12 +66,12 @@ describe("the decoding of a stored value (storedValueDecoder)", () => {
     expect(operations.storedValueDecoder).toBe(storedValueDecoder);
   });
 
-  it("decode a stored value as the setting's own locate does, at every target of every setting with one on every model", () => {
+  it("decode a stored value of the kind the read takes as the setting's own locate does, and nothing of the other kind, at every target of every located setting but a name on every model", () => {
     let compared = 0;
     for (const model of MODELS) {
       for (const [id, definition] of Object.entries(settingDefinitions) as [SettingId, SettingDefinitionBase][]) {
         const locate = (settingHandlers[id] as { locate?: (model: string, target: unknown) => { text: boolean; decode: (raw: string) => unknown } }).locate;
-        if (locate === undefined) continue;
+        if (locate === undefined || NAMES.includes(id)) continue;
         for (const target of targetsOf(definition.rule, model)) {
           let own: ReturnType<typeof locate> | undefined;
           const refused = refusal(() => (own = locate(model, target)));
@@ -74,8 +79,12 @@ describe("the decoding of a stored value (storedValueDecoder)", () => {
             expect(refusal(() => storedValueDecoder(model, id, target)), `${model} ${id} ${JSON.stringify(target)}`).toBe(refused);
             continue;
           }
-          const decode = storedValueDecoder(model, id, target) as (raw: string) => unknown;
-          for (const raw of own.text ? TEXTS : CANDIDATES) expect(decode(raw), `${model} ${id} ${JSON.stringify(target)} ${raw}`).toEqual(own.decode(raw));
+          const decode = storedValueDecoder(model, id, target) as (stored: StoredValue) => unknown;
+          const kind = own.text ? "text" : "numeric";
+          for (const raw of own.text ? TEXTS : CANDIDATES) {
+            expect(decode({ kind, value: raw }), `${model} ${id} ${JSON.stringify(target)} ${raw}`).toEqual(own.decode(raw));
+            expect(decode({ kind: own.text ? "numeric" : "text", value: raw }), `${model} ${id} ${JSON.stringify(target)} ${raw} as the other kind`).toBeUndefined();
+          }
           compared += 1;
         }
       }
@@ -84,6 +93,30 @@ describe("the decoding of a stored value (storedValueDecoder)", () => {
   });
 
   // Every parameter of every effect, each value read through the fake transport: about a second here, more on a loaded machine.
+  it("decode a name's text as received and a numeric value as a preset index, as its read does, at every target on every model", async () => {
+    let compared = 0;
+    for (const model of MODELS) {
+      for (const id of NAMES) {
+        for (const target of targetsOf(settingDefinitions[id].rule, model)) {
+          const label = `${model} ${id} ${JSON.stringify(target)}`;
+          const decode = storedValueDecoder(model, id, target) as (stored: StoredValue) => unknown;
+          for (const [kind, read] of [
+            ["numeric", { kind: "integer", value: "3" }],
+            ["text", { kind: "text", value: "3" }],
+            ["text", { kind: "text", value: "Vocal " }],
+          ] as const) {
+            const unit = new FakeTransport().script("getName", { kind: "success", value: read, evidence: { state: "read" } });
+            unit.timers = false;
+            const reading = await readSetting(new OperationContext(unit, model), ...([id, target] as unknown as ReadArgs));
+            expect(decode({ kind, value: read.value }), `${label} ${kind} ${read.value}`).toEqual(reading.value);
+            compared += 1;
+          }
+        }
+      }
+    }
+    expect(compared).toBeGreaterThan(100);
+  });
+
   it("decode an FX-return parameter's stored value as its read does, a REV-X time by the Room Size held", { timeout: 30_000 }, async () => {
     const rule = FX_RETURN_RULES["bus.fx.parameter"];
     let compared = 0;
@@ -111,7 +144,8 @@ describe("the decoding of a stored value (storedValueDecoder)", () => {
             expect(decode, `${bus} ${effect} ${parameter}`).toBeDefined();
             for (const raw of CANDIDATES) {
               const read = await readValue(new Unit({ ...values, [`${at.array}:${field.slot}`]: raw }), "URX44", "bus.fx.parameter", target);
-              expect(decode?.(raw), `${bus} ${effect} ${parameter} room ${roomRaw} ${raw}`).toEqual(read);
+              expect(decode?.({ kind: "numeric", value: raw }), `${bus} ${effect} ${parameter} room ${roomRaw} ${raw}`).toEqual(read);
+              expect(decode?.({ kind: "text", value: raw }), `${bus} ${effect} ${parameter} ${raw} as text`).toBeUndefined();
               compared += 1;
               if (room !== undefined) byRoom += 1;
             }
@@ -148,14 +182,14 @@ describe("the decoding of a stored value (storedValueDecoder)", () => {
               const label = `${model} ${id} ${JSON.stringify(target)}`;
               const read = (stored: string) =>
                 readValue(new Unit({ [`${selector.paramId}:${selector.y}`]: raw, [`${effectRule.engine}:${slot}`]: stored }, (paramId) => ([135, 578, 671].includes(paramId) ? NONE : "0")), model, id, target);
-              let decode: ((raw: string) => unknown) | undefined;
+              let decode: ((stored: StoredValue) => unknown) | undefined;
               const refused = refusal(() => (decode = storedValueDecoder(model, id, target)));
               if (refused !== null) {
                 expect(refused, label).toBe("unsupported_operation");
                 continue;
               }
               for (const stored of CANDIDATES) {
-                expect(decode?.(stored), `${label} ${stored}`).toEqual(await read(stored));
+                expect(decode?.({ kind: "numeric", value: stored }), `${label} ${stored}`).toEqual(await read(stored));
                 compared += 1;
               }
             }

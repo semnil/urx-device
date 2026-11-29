@@ -38,7 +38,7 @@ import { urxfValue, type UrxfChunk } from "../catalog/urxf.js";
 import type { OperationContext } from "./context.js";
 import type { ParameterAddress } from "./transport.js";
 import { OperationFailureError } from "./failure.js";
-import type { HeldValue } from "./rules.js";
+import type { HeldValue, StoredValue } from "./rules.js";
 import {
   compAttack,
   compAutoMakeup,
@@ -190,11 +190,11 @@ export interface ReadHandler<K extends SettingId> {
   /** The read address and decoder without traffic, for a stored value; absent for a setting a file value cannot stand for. */
   locate?(model: string, target: Target<K>): { at: ParameterAddress; text: boolean; decode: (raw: string) => Value<K> | undefined };
   /**
-   * The decoding of a stored value at the address the read reads, without
-   * traffic, for a setting without `locate` whose read can decode one (an
-   * effect parameter); undefined where a value it depends on is not known.
+   * The decoding of a stored value as a notification of the address the
+   * read reads carries it, without traffic; undefined where a value it
+   * depends on is not known.
    */
-  decoder?(model: string, target: Target<K>, held: HeldValue): ((raw: string) => Value<K> | undefined) | undefined;
+  decoder?(model: string, target: Target<K>, held: HeldValue): ((stored: StoredValue) => Value<K> | undefined) | undefined;
 }
 
 export interface WriteHandler<K extends SettingId> extends ReadHandler<K> {
@@ -496,21 +496,25 @@ export function writeAddressesOf(model: string, id: SettingId, target: unknown):
 }
 
 /**
- * The decoding of a stored value at the address a read of `id` at `target`
- * reads, as that read decodes it, without traffic: for a notification of
- * that address. An effect parameter decodes as the effect the target names,
- * and a REV-X time by the Room Size `held` gives. Undefined where the
- * setting has no such decoding (a knob assignment, whose read is three
- * strings) or a value it depends on is not known; a target the read
- * refuses is refused alike.
+ * The decoding of a stored value as a notification of the address a read
+ * of `id` at `target` reads carries it, as that read decodes it, without
+ * traffic. A name decodes its text as received and a numeric value as a
+ * preset index; another setting decodes only the kind its read takes. An
+ * effect parameter decodes as the effect the target names, and a REV-X time
+ * by the Room Size `held` gives. Undefined where the setting has no such
+ * decoding (a knob assignment, whose read is three strings) or a value it
+ * depends on is not known; a target the read refuses is refused alike.
  */
-export function storedValueDecoder(model: string, id: SettingId, target: unknown, held: HeldValue = () => undefined): ((raw: string) => unknown) | undefined {
+export function storedValueDecoder(model: string, id: SettingId, target: unknown, held: HeldValue = () => undefined): ((stored: StoredValue) => unknown) | undefined {
   if (!Object.hasOwn(settingDefinitions, id)) {
     throw new OperationFailureError({ code: "invalid_input", phase: "preparation", progress: null });
   }
   const handler = settingHandlers[id] as unknown as ReadHandler<SettingId>;
   if (handler.decoder !== undefined) return handler.decoder(model, target as never, held);
-  if (handler.locate !== undefined) return handler.locate(model, target as never).decode;
+  if (handler.locate !== undefined) {
+    const { text, decode } = handler.locate(model, target as never);
+    return (stored) => (stored.kind === (text ? "text" : "numeric") ? decode(stored.value) : undefined);
+  }
   handler.check?.(model, target as never);
   return undefined;
 }

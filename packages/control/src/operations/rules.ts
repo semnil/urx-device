@@ -385,20 +385,33 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
     check(model: string, target: unknown): void {
       resolve(model, target, false);
     },
-    /**
-     * The read address and decoder without traffic, for a stored value (a
-     * settings file): a name decodes from its text, others from the raw.
-     */
     /** The one address a write sends to, after the write's own target resolution (its gates included); no traffic. */
     writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
       return [resolve(model, target, true).at];
     },
+    /**
+     * The read address and decoder without traffic, for a stored value (a
+     * settings file): a name decodes from its text, others from the raw.
+     */
     locate(model: string, target: unknown): { at: ParameterAddress; text: boolean; decode: (raw: string) => V | undefined } {
       const { at, codec } = resolve(model, target, false);
       if (codec.name === true) {
         return { at, text: true, decode: (text) => ({ kind: "text", text }) as V };
       }
       return { at, text: codec.text, decode: (raw) => codec.decode(raw) as V | undefined };
+    },
+    /**
+     * The decoding of a stored value as a notification carries it, as the
+     * read decodes it, without traffic: a name's text as received, or its
+     * numeric preset index; another setting's value only of the kind its
+     * read takes.
+     */
+    decoder(model: string, target: unknown): (stored: StoredValue) => V | undefined {
+      const { codec } = resolve(model, target, false);
+      if (codec.name === true) {
+        return (stored) => (stored.kind === "text" ? { kind: "text", text: stored.value } : { kind: "preset", presetIndex: stored.value }) as V;
+      }
+      return (stored) => (stored.kind === (codec.text ? "text" : "numeric") ? (codec.decode(stored.value) as V | undefined) : undefined);
     },
     read(context: OperationContext, target: unknown): Promise<Reading<V>> {
       const { at, codec } = resolve(context.model, target, false);
@@ -578,6 +591,12 @@ export function busRuleSetting<V, I = V>(rule: BusSettingRule) {
  */
 export type HeldValue = (id: string, target: object) => unknown;
 
+/** A stored value as a notification of its address carries it: a numeric one as I64 text, or a text one. */
+export interface StoredValue {
+  readonly kind: "numeric" | "text";
+  readonly value: string;
+}
+
 function contextCodec(rule: ContextStopsRule, stops: readonly number[]): Codec {
   return stopsCodec({ kind: "stops", unit: rule.unit, stops, scale: rule.scale, ordinal: 0 });
 }
@@ -709,17 +728,17 @@ export function fxParameterSetting<V>(rule: FxParameterRule) {
       return [leaf(resolve(model, target))];
     },
     /**
-     * The decoding of a stored value at the parameter's slot, as its read
-     * decodes it for the effect the target names, after the same static
+     * The decoding of a stored numeric value at the parameter's slot, as its
+     * read decodes it for the effect the target names, after the same static
      * checks; no traffic. A REV-X time decodes by the Room Size `held` gives,
      * the parameter at its context slot; undefined where that is not known.
      */
-    decoder(model: string, target: unknown, held: HeldValue): ((raw: string) => V | undefined) | undefined {
+    decoder(model: string, target: unknown, held: HeldValue): ((stored: StoredValue) => V | undefined) | undefined {
       const resolved = resolve(model, target);
       const value = resolved.field.value;
       if (value.kind !== "context-stops") {
         const codec = codecOf(value);
-        return (raw) => codec.decode(raw) as V | undefined;
+        return (stored) => (stored.kind === "numeric" ? (codec.decode(stored.value) as V | undefined) : undefined);
       }
       const room = Object.entries(rule.effects[resolved.effect]?.parameters ?? {}).find(([, field]) => field?.slot === value.contextSlot);
       const field = room?.[1];
@@ -729,7 +748,7 @@ export function fxParameterSetting<V>(rule: FxParameterRule) {
       const index = planned === undefined || planned === "unsupported" ? undefined : decodeInteger(planned.raw as string, 0, tables.length - 1);
       if (index === undefined) return undefined;
       const codec = contextCodec(value, tables[index] as readonly number[]);
-      return (raw) => codec.decode(raw) as V | undefined;
+      return (stored) => (stored.kind === "numeric" ? (codec.decode(stored.value) as V | undefined) : undefined);
     },
     async read(context: OperationContext, target: unknown): Promise<Reading<V>> {
       const resolved = resolve(context.model, target);
@@ -902,9 +921,9 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
       return [resolve(model, target).leaf];
     },
     /** The decoding of a stored value at the parameter's engine slot, as its read decodes it, after the same static checks; no traffic. */
-    decoder(model: string, target: unknown): (raw: string) => V | undefined {
+    decoder(model: string, target: unknown): (stored: StoredValue) => V | undefined {
       const { codec } = resolve(model, target);
-      return (raw) => codec.decode(raw) as V | undefined;
+      return (stored) => (stored.kind === "numeric" ? (codec.decode(stored.value) as V | undefined) : undefined);
     },
     async read(context: OperationContext, target: unknown): Promise<Reading<V>> {
       const resolved = resolve(context.model, target);
