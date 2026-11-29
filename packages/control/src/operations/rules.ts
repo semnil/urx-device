@@ -35,6 +35,7 @@ import type {
   ChannelSideSettingRule,
   PairSettingRule,
   ContextStopsRule,
+  FxEffectRule,
   FxParameterRule,
   InsertParameterRule,
   GeqGainRule,
@@ -740,12 +741,13 @@ export function fxParameterSetting<V>(rule: FxParameterRule) {
         const codec = codecOf(value);
         return (stored) => (stored.kind === "numeric" ? (codec.decode(stored.value) as V | undefined) : undefined);
       }
-      const room = Object.entries(rule.effects[resolved.effect]?.parameters ?? {}).find(([, field]) => field?.slot === value.contextSlot);
-      const field = room?.[1];
-      if (room === undefined || field === undefined || field.value.kind === "context-stops") return undefined;
-      const planned = codecOf(field.value).plan(canonicalRequest(held("bus.fx.parameter", { bus: resolved.bus, effect: resolved.effect, parameter: room[0] })));
-      const tables = value.contexts[resolved.effect] ?? [];
-      const index = planned === undefined || planned === "unsupported" ? undefined : decodeInteger(planned.raw as string, 0, tables.length - 1);
+      // The Room Size: the effect's parameter at the context slot, of a value of its own (every REV-X type has one).
+      const effectRule = rule.effects[resolved.effect] as FxEffectRule;
+      const [room, field] = Object.entries(effectRule.parameters).find(([, each]) => each?.slot === value.contextSlot) as [string, { readonly value: ValueRule }];
+      const planned = codecOf(field.value).plan(canonicalRequest(held("bus.fx.parameter", { bus: resolved.bus, effect: resolved.effect, parameter: room })));
+      // Its tables, one per Room Size (every REV-X type that has the time has them).
+      const tables = value.contexts[resolved.effect] as NonNullable<(typeof value.contexts)[string]>;
+      const index = typeof planned === "object" ? decodeInteger(planned.raw as string, 0, tables.length - 1) : undefined;
       if (index === undefined) return undefined;
       const codec = contextCodec(value, tables[index] as readonly number[]);
       return (stored) => (stored.kind === "numeric" ? (codec.decode(stored.value) as V | undefined) : undefined);
@@ -1149,14 +1151,19 @@ export function geqGainSetting(rule: GeqGainRule) {
     return value === undefined ? undefined : value / rule.scale;
   };
   return {
-    /** The band's address and decoder without traffic, as `read` uses them (a file value reads like a device one). */
     /** The one address a write sends to, after the write's own target resolution (a band whose write the bus does not bind refused); no traffic. */
     writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
       return [resolve(model, target, true).leaf];
     },
+    /** The band's address and decoder without traffic, as `read` uses them (a file value reads like a device one). */
     locate(model: string, target: unknown): { at: ParameterAddress; text: boolean; decode: (raw: string) => number | undefined } {
       const { leaf } = resolve(model, target, false);
       return { at: leaf, text: false, decode: decodeGain };
+    },
+    /** The decoding of a stored numeric value at the band, as `read` decodes it, without traffic. */
+    decoder(model: string, target: unknown): (stored: StoredValue) => number | undefined {
+      resolve(model, target, false);
+      return (stored) => (stored.kind === "numeric" ? decodeGain(stored.value) : undefined);
     },
     read(context: OperationContext, target: unknown): Promise<Reading<number>> {
       const { leaf } = resolve(context.model, target, false);

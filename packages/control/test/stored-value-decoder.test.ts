@@ -155,6 +155,15 @@ describe("the decoding of a stored value (storedValueDecoder)", () => {
     }
     expect(compared).toBeGreaterThan(500);
     expect(byRoom).toBeGreaterThan(50);
+    // Every time that depends on a Room Size has one, a parameter of its effect at its context slot of a value of its own, and its tables.
+    for (const [effect, effectRule] of Object.entries(rule.effects)) {
+      for (const field of Object.values(effectRule?.parameters ?? {})) {
+        if (field?.value.kind !== "context-stops") continue;
+        const context = field.value.contextSlot;
+        expect(Object.values(effectRule?.parameters ?? {}).find((each) => each?.slot === context)?.value.kind, effect).toMatch(/^(?!context-stops$)/);
+        expect(field.value.contexts[effect]?.length, effect).toBeGreaterThan(0);
+      }
+    }
     // Without the Room Size, a REV-X time has no decoding; a bus without FX returns is refused as its read is.
     expect(storedValueDecoder("URX44", "bus.fx.parameter", { bus: "fx-1", effect: "rev-x-hall", parameter: "reverb-time" })).toBeUndefined();
     const stereo = { bus: "stereo", effect: "rev-x-hall", parameter: "reverb-time" };
@@ -190,6 +199,7 @@ describe("the decoding of a stored value (storedValueDecoder)", () => {
               }
               for (const stored of CANDIDATES) {
                 expect(decode?.({ kind: "numeric", value: stored }), `${label} ${stored}`).toEqual(await read(stored));
+                expect(decode?.({ kind: "text", value: stored }), `${label} ${stored} as text`).toBeUndefined();
                 compared += 1;
               }
             }

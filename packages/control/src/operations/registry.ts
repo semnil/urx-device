@@ -191,8 +191,9 @@ export interface ReadHandler<K extends SettingId> {
   locate?(model: string, target: Target<K>): { at: ParameterAddress; text: boolean; decode: (raw: string) => Value<K> | undefined };
   /**
    * The decoding of a stored value as a notification of the address the
-   * read reads carries it, without traffic; undefined where a value it
-   * depends on is not known.
+   * read reads carries it, without traffic, for every setting with
+   * `locate` and every effect parameter; undefined where a value it depends
+   * on is not known.
    */
   decoder?(model: string, target: Target<K>, held: HeldValue): ((stored: StoredValue) => Value<K> | undefined) | undefined;
 }
@@ -511,10 +512,6 @@ export function storedValueDecoder(model: string, id: SettingId, target: unknown
   }
   const handler = settingHandlers[id] as unknown as ReadHandler<SettingId>;
   if (handler.decoder !== undefined) return handler.decoder(model, target as never, held);
-  if (handler.locate !== undefined) {
-    const { text, decode } = handler.locate(model, target as never);
-    return (stored) => (stored.kind === (text ? "text" : "numeric") ? decode(stored.value) : undefined);
-  }
   handler.check?.(model, target as never);
   return undefined;
 }
