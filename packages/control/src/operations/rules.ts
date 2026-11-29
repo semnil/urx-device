@@ -356,8 +356,8 @@ function dryRunOf<V>(run: (context: OperationContext, target: unknown, requested
 }
 
 /** A read-only setting's handler (a known setting without a write): no plan, write, validation or dry run. */
-export function readOnly<H extends { plan?: unknown; write?: unknown; validate?: unknown; dryRun?: unknown }>(handler: H) {
-  const { plan: _plan, write: _write, validate: _validate, dryRun: _dryRun, ...rest } = handler;
+export function readOnly<H extends { plan?: unknown; write?: unknown; validate?: unknown; dryRun?: unknown; writeAddresses?: unknown }>(handler: H) {
+  const { plan: _plan, write: _write, validate: _validate, dryRun: _dryRun, writeAddresses: _writeAddresses, ...rest } = handler;
   return rest;
 }
 
@@ -389,6 +389,10 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
      * The read address and decoder without traffic, for a stored value (a
      * settings file): a name decodes from its text, others from the raw.
      */
+    /** The one address a write sends to, after the write's own target resolution (its gates included); no traffic. */
+    writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
+      return [resolve(model, target, true).at];
+    },
     locate(model: string, target: unknown): { at: ParameterAddress; text: boolean; decode: (raw: string) => V | undefined } {
       const { at, codec } = resolve(model, target, false);
       if (codec.name === true) {
@@ -1092,6 +1096,10 @@ export function geqGainSetting(rule: GeqGainRule) {
   };
   return {
     /** The band's address and decoder without traffic, as `read` uses them (a file value reads like a device one). */
+    /** The one address a write sends to, after the write's own target resolution (a band whose write the bus does not bind refused); no traffic. */
+    writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
+      return [resolve(model, target, true).leaf];
+    },
     locate(model: string, target: unknown): { at: ParameterAddress; text: boolean; decode: (raw: string) => number | undefined } {
       const { leaf } = resolve(model, target, false);
       return { at: leaf, text: false, decode: decodeGain };

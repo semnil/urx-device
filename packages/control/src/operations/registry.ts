@@ -199,10 +199,10 @@ export interface WriteHandler<K extends SettingId> extends ReadHandler<K> {
    */
   validate?(model: string, target: Target<K>, value: Input<K>): void;
   /**
-   * The addresses a write sends to, in order, after the target's static
-   * checks; no traffic. Absent where it is `locate`'s one address.
+   * The addresses a write sends to, in order, after the write's own static
+   * target checks, which refuse a target the write refuses; no traffic.
    */
-  writeAddresses?(model: string, target: Target<K>): readonly ParameterAddress[];
+  writeAddresses(model: string, target: Target<K>): readonly ParameterAddress[];
   /**
    * The plan with the operation's required prerequisite reads, sending no
    * write (O13); absent where the plan needs no device state. A condition in
@@ -477,20 +477,15 @@ export function writeSetting<A extends WriteArgs | DecimalWriteArgs>(
 
 /**
  * The parameter addresses a write of `id` at `target` sends to, in order,
- * after the write's static target checks, which refuse as the write would;
- * no traffic: the setting's one address, an effect parameter's engine or FX
+ * after the write's own static target checks, which refuse as the write
+ * would (a known target whose write is not bound is unsupported); no
+ * traffic: the setting's one address, an effect parameter's engine or FX
  * array slot, or a knob assignment's three components. A setting without a
  * write is unsupported.
  */
 export function writeAddressesOf(model: string, id: SettingId, target: unknown): readonly ParameterAddress[] {
   const handler = writeHandler(id as WritableSettingId, model, target) as unknown as WriteHandler<SettingId>;
-  if (handler.writeAddresses !== undefined) {
-    return handler.writeAddresses(model, target as never);
-  }
-  if (handler.locate === undefined) {
-    throw new OperationFailureError({ code: "internal_error", phase: "preparation", progress: null });
-  }
-  return [handler.locate(model, target as never).at];
+  return handler.writeAddresses(model, target as never);
 }
 
 /** The plan a write of `value` would send, through the same validation; no traffic. */

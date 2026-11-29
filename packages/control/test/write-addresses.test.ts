@@ -1,7 +1,7 @@
 // The addresses a write sends to, named without traffic (writeAddressesOf):
-// the setting's one address where its handler locates one, an effect
-// parameter's engine or FX array slot, a knob assignment's three components;
-// the write's own target checks refuse first. The write traces that compare
+// the setting's one address, an effect parameter's engine or FX array slot, a
+// knob assignment's three components; a target the write refuses is refused
+// alike. The write traces that compare
 // these with the requests a write sends are in integration-panel.test.ts,
 // fx-return.test.ts and insert-fx-parameters.test.ts.
 
@@ -14,11 +14,15 @@ import type { FxParameterRule, InsertParameterRule } from "../src/catalog/rules.
 import { settingDefinitions, type SettingDefinitionBase, type SettingId } from "../src/catalog/settings.js";
 import { insertParameterOrder } from "../src/composition/order.js";
 import { targetsOf } from "../src/composition/targets.js";
+import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import * as operations from "../src/operations/index.js";
-import { settingHandlers, writeAddressesOf } from "../src/operations/registry.js";
+import { previewSetting, settingHandlers, validateSetting, writeAddressesOf, writeSetting, type WriteArgs } from "../src/operations/registry.js";
+import { FakeTransport } from "./fake-transport.js";
 
 const address = (paramId: number, y: number) => ({ paramId, x: "0", y: `${y}` });
+const accepted = { kind: "success", value: null, evidence: { state: "accepted" } };
+const CANDIDATES = [0, 1, 2, 3, 4, 6, 24, 50, 57, 60, 92, 93, 100, 200, 256, 288, 512, 768, 1024, 1792, 32768, 4294967295, -600, -1000, -5400, 48000];
 const refusal = (run: () => unknown) => {
   try {
     run();
@@ -33,26 +37,37 @@ describe("the addresses a write sends to (writeAddressesOf)", () => {
     expect(operations.writeAddressesOf).toBe(writeAddressesOf);
   });
 
-  it("name a located setting's one address, at every target of every writable setting on every model", () => {
-    let checked = 0;
+  it("refuse every target its write refuses, and name the address every other write sends to, at every target of every writable setting on every model", async () => {
+    // A value no codec takes: a write refuses it as invalid_input, after refusing a target its write does not bind as unsupported.
+    const probe = Symbol("probe");
+    let refused = 0;
+    let traced = 0;
     for (const model of MODELS) {
       for (const [id, definition] of Object.entries(settingDefinitions) as [SettingId, SettingDefinitionBase][]) {
-        const locate = (settingHandlers[id] as { locate?: (model: string, target: unknown) => { at: unknown } }).locate;
+        const locate = (settingHandlers[id] as { locate?: (model: string, target: unknown) => { decode: (raw: string) => unknown } }).locate;
         if (!definition.writable || locate === undefined) continue;
         for (const target of targetsOf(definition.rule, model)) {
-          // A target the model reads but writes nothing to is refused as the write refuses it.
-          const located = locate(model, target).at;
-          const named = refusal(() => writeAddressesOf(model, id, target));
-          if (named === null) {
-            expect(writeAddressesOf(model, id, target), `${model} ${id} ${JSON.stringify(target)}`).toEqual([located]);
-            checked += 1;
-          } else {
-            expect(named, `${model} ${id} ${JSON.stringify(target)}`).toBe("unsupported_operation");
+          const label = `${model} ${id} ${JSON.stringify(target)}`;
+          if (refusal(() => validateSetting(model, ...([id, target, probe] as unknown as WriteArgs))) === "unsupported_operation") {
+            expect(refusal(() => writeAddressesOf(model, id, target)), label).toBe("unsupported_operation");
+            refused += 1;
+            continue;
           }
+          const addresses = writeAddressesOf(model, id, target);
+          // A value the write plans without device state, from a stored value its read decodes; a write that needs state is traced elsewhere.
+          const value = CANDIDATES.map((raw) => locate(model, target).decode(`${raw}`))
+            .map((decoded) => (typeof decoded === "object" && decoded !== null && (decoded as { kind?: string }).kind === "text" ? (decoded as { text: string }).text : decoded))
+            .find((decoded) => decoded !== undefined && refusal(() => previewSetting(model, ...([id, target, decoded] as unknown as WriteArgs))) === null);
+          if (value === undefined) continue;
+          const transport = new FakeTransport().script("setNumeric", accepted).script("setText", accepted);
+          await writeSetting(new OperationContext(transport, model), ...([id, target, value] as unknown as WriteArgs));
+          expect(transport.calls.map(({ address }) => address), label).toEqual(addresses);
+          traced += 1;
         }
       }
     }
-    expect(checked).toBeGreaterThan(2000);
+    expect(refused).toBeGreaterThan(200);
+    expect(traced).toBeGreaterThan(1500);
   });
 
   it("name an effect parameter's engine or FX array slot, and a knob assignment's three components", () => {
