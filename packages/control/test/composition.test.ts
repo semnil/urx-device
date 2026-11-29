@@ -1267,6 +1267,50 @@ describe("CURRENT composition (K36, F18)", () => {
     }
   });
 
+  it("say how far the import got and what stopped it apart from the rate observation's release (O11)", async () => {
+    const plan = planCurrent(synthesize("URX22"), "URX22");
+    const head = { ...plan, steps: plan.steps.filter((s) => s.planned !== null).slice(0, 3), omissions: [] };
+    const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
+    const accepted = { kind: "success", value: null, evidence: { state: "accepted" } };
+    const rejected = { kind: "failure", failure: { kind: "cause", code: "device_rejected", phase: "response" }, evidence: { state: "rejected", responseCode: "9" } };
+    const lost = { kind: "failure", failure: { kind: "cause", code: "connection_lost", phase: "response" }, evidence: { state: "unconfirmed" } };
+    const apply = async (build: (t: FakeTransport) => void, options: { readonly dryRun?: boolean; readonly release?: Error; readonly model?: Model } = {}) => {
+      const t = new FakeTransport();
+      build(t);
+      const context = new OperationContext(t, options.model ?? "URX22");
+      const guard = await ConsoleLockGuard.open(context);
+      if (options.release !== undefined) t.releaseFailure = options.release;
+      try {
+        return await applyCurrent(context, head, { guard, dryRun: options.dryRun === true });
+      } finally {
+        await guard.release().catch(() => undefined);
+      }
+    };
+    const view = (result: { error: string | null; stop: string | null; cleanup: string | null; reached: number }) => [result.error, result.stop, result.cleanup, result.reached];
+    const released = new OperationFailureError({ code: "connection_lost", phase: "response", progress: null });
+    const writes = (t: FakeTransport, ...replies: unknown[]) => t.script("setNumeric", ...replies).script("setText", ...replies);
+    // Every step previewed, or accepted.
+    expect(view(await apply((t) => t.script("getNumeric", read("0"), read("48000")), { dryRun: true }))).toEqual([null, null, null, 3]);
+    expect(view(await apply((t) => writes(t.script("getNumeric", read("0"), read("48000")), accepted, accepted, accepted)))).toEqual([null, null, null, 3]);
+    // Stopped before its first step: a plan for another model, a locked unit, a rate other than the file's.
+    expect(view(await apply((t) => t.script("getNumeric", read("0")), { model: "URX44" }))).toEqual(["invalid_input", "invalid_input", null, 0]);
+    expect(view(await apply((t) => t.script("getNumeric", read("1")), { dryRun: true }))).toEqual(["precondition_failed", "precondition_failed", null, 0]);
+    expect(view(await apply((t) => t.script("getNumeric", read("0"), read("96000")), { dryRun: true }))).toEqual(["precondition_failed", "precondition_failed", null, 0]);
+    // Stopped at its second step, which carries the error.
+    const second = await apply((t) => writes(t.script("getNumeric", read("0"), read("48000")), accepted, rejected));
+    expect(view(second)).toEqual(["device_rejected", "device_rejected", null, 2]);
+    expect(second.steps.map((s) => s.error)).toEqual([null, "device_rejected", null]);
+    // The release alone failed: nothing stopped the import.
+    expect(view(await apply((t) => writes(t.script("getNumeric", read("0"), read("48000")), accepted, accepted, accepted), { release: released }))).toEqual([
+      "connection_lost",
+      null,
+      "connection_lost",
+      3,
+    ]);
+    // The rate read and the release failed with one code: the stop and the release apart.
+    expect(view(await apply((t) => t.script("getNumeric", read("0"), lost), { release: released }))).toEqual(["connection_lost", "connection_lost", "connection_lost", 0]);
+  });
+
   it("keep the first failure and every step's result when the rate observation's release fails", async () => {
     const plan = planCurrent(synthesize("URX22"), "URX22");
     const head = { ...plan, steps: plan.steps.filter((s) => s.planned !== null).slice(0, 2), omissions: [] };
