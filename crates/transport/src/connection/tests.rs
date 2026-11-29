@@ -6002,3 +6002,89 @@ fn an_end_handler_stays_for_an_end_after_a_cancellation_completed_before_it() {
         Ok(RequestCause::ConnectionLost)
     );
 }
+
+/// A unit that answers the handshake, then nothing, and closes the link when told.
+fn hanging_unit() -> (u16, mpsc::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (hang_up, hung_up) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        for request in BufReader::new(stream).lines() {
+            let request: Value = serde_json::from_str(&request.unwrap()).unwrap();
+            let reply = match uri_of(&request) {
+                "/vd/synchronize" => get_reply("/vd/synchronize", online(ID)),
+                "/vd/device" => get_reply("/vd/device", firmware()),
+                _ => {
+                    let _ = hung_up.recv_timeout(Duration::from_secs(10));
+                    return;
+                }
+            };
+            writer.write_all(&reply).unwrap();
+        }
+    });
+    (port, hang_up)
+}
+
+#[test]
+fn an_end_handler_waits_for_the_worker_delivering_a_result_though_another_owner_cancels() {
+    let (port, hang_up) = hanging_unit();
+    let (handler, told) = told();
+    let connection = open_ending(port, ID, &options(), &Control::new(), None, handler).unwrap();
+    let on_wire = connection.create_operation().unwrap();
+    let idle = connection.create_operation().unwrap();
+    // The request on the wire: its result's delivery holds until released.
+    let (release, released) = mpsc::channel::<()>();
+    let (delivering_tx, delivering) = mpsc::channel::<()>();
+    connection.submit_adopted(&on_wire, Request::GetNumeric(address(1)), move |_| {
+        let _ = delivering_tx.send(());
+        let _ = released.recv_timeout(Duration::from_secs(10));
+    });
+    hang_up.send(()).unwrap();
+    delivering.recv_timeout(Duration::from_secs(10)).unwrap();
+    // Another owner with nothing waiting cancels meanwhile: no end is told while the worker delivers.
+    idle.cancel();
+    assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
+    release.send(()).unwrap();
+    assert_eq!(
+        told.recv_timeout(Duration::from_secs(10)),
+        Ok(RequestCause::ConnectionLost)
+    );
+}
+
+#[test]
+fn an_end_handler_is_told_after_a_close_took_a_request_though_the_connection_was_let_go() {
+    let (port, hang_up) = hanging_unit();
+    let (handler, told) = told();
+    let connection =
+        Arc::new(open_ending(port, ID, &options(), &Control::new(), None, handler).unwrap());
+    let on_wire = connection.create_operation().unwrap();
+    let waiting = connection.create_operation().unwrap();
+    let _first = submit(&connection, &on_wire, Request::GetNumeric(address(1)));
+    // The waiting request, which the close takes: its completion holds until released.
+    let (release, released) = mpsc::channel::<()>();
+    let (taken_tx, taken) = mpsc::channel::<()>();
+    let (completed_tx, completed) = mpsc::channel();
+    connection.submit_adopted(&waiting, Request::GetNumeric(address(2)), move |outcome| {
+        let _ = taken_tx.send(());
+        let _ = released.recv_timeout(Duration::from_secs(10));
+        let _ = completed_tx.send(outcome);
+    });
+    let closing = Arc::clone(&connection);
+    let closer = thread::spawn(move || closing.close(TEARDOWN));
+    taken.recv_timeout(Duration::from_secs(10)).unwrap();
+    // The link is lost while the close waits for the request on the wire: the connection ends of itself.
+    hang_up.send(()).unwrap();
+    wait_until(|| connection.terminal().is_some());
+    let _ = closer.join().unwrap();
+    // Not told while the close's completion still runs, and the connection is let go meanwhile.
+    assert!(told.recv_timeout(Duration::from_millis(200)).is_err());
+    drop(connection);
+    release.send(()).unwrap();
+    assert!(completed.recv_timeout(Duration::from_secs(10)).is_ok());
+    assert_eq!(
+        told.recv_timeout(Duration::from_secs(10)),
+        Ok(RequestCause::ConnectionLost)
+    );
+}

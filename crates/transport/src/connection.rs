@@ -311,9 +311,11 @@ pub type ReceiptObserver = Arc<dyn Fn(&NotificationRecord) + Send + Sync>;
 /// Told once that the connection ended of itself, with the cause
 /// [`Connection::terminal`] then reports (K37's terminal handler): a lost
 /// link, a frame or an overflow that ends it, or another failure that ends
-/// it. A close the caller makes is not such an end. It is called on the
-/// connection's worker thread, after the requests waiting at that end were
-/// completed, and must return promptly; see [`open_ending`].
+/// it. A close the caller makes is not such an end. It is called once every
+/// request on the wire or waiting at that end has been completed, by the thread
+/// that completed the last of them: the connection's worker, the caller of a
+/// cancellation that took one, or the thread a close hands its taken requests
+/// to. It must return promptly; see [`open_ending`].
 pub type EndHandler = Arc<dyn Fn(RequestCause) + Send + Sync>;
 
 /// Asked whether a request may go out, just before its first byte; see
@@ -1032,17 +1034,16 @@ impl Connection {
             // first.
             let taken = take_pending(&mut state).completions(cause);
             state.completing += taken.len();
-            let shared = Arc::downgrade(&self.shared);
+            // Each holds the state until it has noted itself, so an end recorded meanwhile is told though the
+            // caller lets the connection go first.
             self.shared.expiry.hand(
                 taken
                     .into_iter()
                     .map(|completion| -> Completion {
-                        let shared = shared.clone();
+                        let shared = Arc::clone(&self.shared);
                         Box::new(move || {
                             completion();
-                            if let Some(shared) = shared.upgrade() {
-                                completed(&shared, 1);
-                            }
+                            completed(&shared, 1);
                         })
                     })
                     .collect(),
@@ -2329,7 +2330,8 @@ fn mark_ended(shared: &Arc<Shared>, cause: RequestCause) -> Ended {
     note_end(shared, &mut state, cause);
     state.terminal.get_or_insert(cause);
     let taken = take_pending(&mut state).completions(cause);
-    state.completing += taken.len();
+    // The worker's own completion counts too: what it is delivering now, and what it took, until `finish` returns.
+    state.completing += taken.len() + 1;
     drop(state);
     drop(link_end);
     shared.advance.notify_all();
@@ -2340,7 +2342,7 @@ fn mark_ended(shared: &Arc<Shared>, cause: RequestCause) -> Ended {
     shared.expiry.stop();
     Ended {
         taken,
-        shared: Arc::downgrade(shared),
+        shared: Arc::clone(shared),
     }
 }
 
@@ -2348,7 +2350,7 @@ fn mark_ended(shared: &Arc<Shared>, cause: RequestCause) -> Ended {
 struct Ended {
     taken: Vec<Completion>,
     /// To note the completions run, and tell the end handler once none is left.
-    shared: Weak<Shared>,
+    shared: Arc<Shared>,
 }
 
 /// What an end or a close takes from the state: waiting requests, pending
@@ -2416,9 +2418,8 @@ fn finish(sock: &mut TcpStream, ended: Ended) {
     for completion in ended.taken {
         completion();
     }
-    if let Some(shared) = ended.shared.upgrade() {
-        completed(&shared, count);
-    }
+    // The worker's own count, held since the end was recorded, goes last.
+    completed(&ended.shared, count + 1);
 }
 
 /// Notes `count` completions of taken waiting work as run. Once none is left
