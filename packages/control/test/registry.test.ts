@@ -11,6 +11,13 @@ describe("setting registry (K2)", () => {
     expect(settingIds()).toEqual(Object.keys(settingDefinitions));
   });
 
+  it("checks every setting's read target without traffic, through check or locate", () => {
+    const without = Object.entries(settingHandlers)
+      .filter(([, handler]) => (handler as { check?: unknown }).check === undefined && (handler as { locate?: unknown }).locate === undefined)
+      .map(([id]) => id);
+    expect(without).toEqual([]);
+  });
+
   it("refuses an ID outside the catalog without traffic", async () => {
     const transport = new FakeTransport();
     const context = new OperationContext(transport, "URX44");

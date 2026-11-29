@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { KNOB_RULES } from "../src/catalog/integration-panel.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import { dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, writeSetting, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
@@ -22,6 +23,22 @@ const at = (paramId: number, y: number) => ({ paramId, x: "0", y: `${y}` });
 const MONITOR = { function: "Monitor", parameter1: "Monitor 2", parameter2: "Level" };
 
 describe("knob assignments and bank (F12-K)", () => {
+  it("check a knob's bank and knob without a device, as the read refuses them before any request", () => {
+    const check = (target: object) => {
+      try {
+        settingHandlers["knob.assignment"].check?.("URX22", target as never);
+        return null;
+      } catch (error) {
+        return operationFailureOf(error)?.code;
+      }
+    };
+    expect(check({ bank: 1, knob: "a" })).toBeNull();
+    expect(check({ bank: KNOB_RULES["knob.assignment"].banks, knob: "d" })).toBeNull();
+    for (const target of [{ bank: 0, knob: "a" }, { bank: KNOB_RULES["knob.assignment"].banks + 1, knob: "a" }, { bank: 1.5, knob: "a" }, { bank: 1, knob: "e" }, { bank: 1 }]) {
+      expect(check(target), JSON.stringify(target)).toBe("invalid_input");
+    }
+  });
+
   it("read the three components in order at every bank and knob, keeping the strings as received", async () => {
     for (const bank of [1, 2, 3, 4]) {
       for (const [index, knob] of ["a", "b", "c", "d"].entries()) {

@@ -4,7 +4,7 @@ import { FX2_FREQUENCY_DECIHZ, INITIAL_DELAY_DECIMS, REVX_FREQUENCY_HZ, REVX_TIM
 import type { StopsRule, ValueRule } from "../src/catalog/rules.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
-import { dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, validateSetting, writeSetting, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
+import { dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, settingHandlers, validateSetting, writeSetting, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
 import { FakeTransport } from "./fake-transport.js";
 
 const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
@@ -279,6 +279,46 @@ describe("FX returns (F06-F, F06-V)", () => {
     // Unaffected, a mismatched type still refuses.
     const refused = new FakeTransport().script("getNumeric", read("1024"));
     expect((await failureOf(dryAny(new OperationContext(refused, "URX44"), "bus.fx.parameter", time, 0.93)))?.code).toBe("precondition_failed");
+  });
+
+  it("check a parameter read's target without a device, refusing what the read refuses before any request", () => {
+    const check = (target: object, model = "URX44") => {
+      try {
+        settingHandlers["bus.fx.parameter"].check?.(model, target as never);
+        return null;
+      } catch (error) {
+        return operationFailureOf(error)?.code;
+      }
+    };
+    for (const [target, code] of [
+      [{ bus: "fx-2", effect: "rev-x-hall", parameter: "decay" }, "unsupported_operation"],
+      [{ bus: "fx-1", effect: "mono-delay", parameter: "room-size" }, "unsupported_operation"],
+      [{ bus: "stereo", effect: "mono-delay", parameter: "bpm" }, "unsupported_operation"],
+      [{ bus: "fx-1", effect: "rev-x-hall", parameter: "reverb-time-step" }, "invalid_input"],
+      [{ bus: "fx-1", effect: "rev-x", parameter: "decay" }, "invalid_input"],
+      [{ bus: "fx-3", effect: "mono-delay", parameter: "bpm" }, "invalid_input"],
+      [{ bus: "fx-1", effect: "mono-delay" }, "invalid_input"],
+      [{ bus: "fx-1", effect: "mono-delay", parameter: "bpm", channel: 1 }, "invalid_input"],
+    ] as const) {
+      expect(check(target), JSON.stringify(target)).toBe(code);
+    }
+    // A model the catalog does not know, as a read refuses it.
+    expect(check({ bus: "fx-1", effect: "rev-x-hall", parameter: "decay" }, "URX99")).toBe("unsupported_operation");
+    // Every bus, effect and parameter the catalog pairs passes, on every model.
+    let passed = 0;
+    for (const [effect, rule] of Object.entries(FX_RETURN_RULES["bus.fx.parameter"].effects)) {
+      for (const [bus, selector] of Object.entries(rule?.selector ?? {})) {
+        if (selector === undefined) continue;
+        for (const [parameter, field] of Object.entries(rule?.parameters ?? {})) {
+          if (field === undefined) continue;
+          for (const model of ["URX22", "URX44", "URX44V"]) {
+            expect(check({ bus, effect, parameter }, model), `${model} ${bus} ${effect} ${parameter}`).toBeNull();
+            passed += 1;
+          }
+        }
+      }
+    }
+    expect(passed).toBeGreaterThan(0);
   });
 
   it("validate every FX parameter write without a device: the static checks, and no plan", () => {

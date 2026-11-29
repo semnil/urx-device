@@ -665,6 +665,10 @@ export function fxParameterSetting<V>(rule: FxParameterRule) {
     return result === undefined || result === "unsupported" ? refuse("invalid_input") : result;
   };
   return {
+    /** The read's static checks without traffic (bus, effect and parameter): its refusal, if any. */
+    check(model: string, target: unknown): void {
+      resolve(model, target);
+    },
     async read(context: OperationContext, target: unknown): Promise<Reading<V>> {
       const resolved = resolve(context.model, target);
       const codec = (await prepare(context, resolved)) as Codec;
