@@ -304,6 +304,44 @@ export interface FxParameterRule {
   readonly knownParameters: readonly string[];
 }
 
+/** One Insert-FX effect parameter: its engine slot, or a slot per band, and its value rule. */
+export type InsertParameterField =
+  | { readonly slot: number; readonly value: ValueRule }
+  | { readonly bands: { readonly [band: string]: number | undefined }; readonly value: ValueRule };
+
+/**
+ * An Insert-FX effect's parameters (F06-P): the engine array its family
+ * shares, x 0 and y the slot, with no channel axis, and its layout. Holders
+ * of one engine are compatible when their layouts are equal.
+ */
+export interface InsertEffectRule {
+  readonly engine: number;
+  readonly layout: string;
+  readonly parameters: { readonly [parameter: string]: InsertParameterField | undefined };
+}
+
+/**
+ * An Insert-FX effect parameter (F06-P-A): the target names a holder (a mono
+ * channel, or an output bus), the expected effect, a parameter and, for a
+ * band parameter, a band. The holder's selector is read first and must equal
+ * the effect; then every other holder of the same domain, in `holders`
+ * order, and each that holds an effect on the same engine must have the same
+ * layout. The parameter is then one request at the engine.
+ */
+export interface InsertParameterRule {
+  readonly target: "insert-parameter";
+  /** The holders: each mono channel's selector (y = channel − 1), or each output's at its representative y, in check order. */
+  readonly holders:
+    | { readonly kind: "channel"; readonly selector: number }
+    | { readonly kind: "bus"; readonly known: readonly string[]; readonly selectors: { readonly [bus: string]: { readonly paramId: number; readonly y: number } | undefined } };
+  /** The domain's selector, as its type setting decodes it. */
+  readonly selector: SelectorRule;
+  readonly effects: { readonly [effect: string]: InsertEffectRule | undefined };
+  readonly knownEffects: readonly string[];
+  readonly knownParameters: readonly string[];
+  readonly bands: readonly string[];
+}
+
 /** One side of a bus: its parameter ID and the y of each side. */
 export interface BusSideAddress {
   /** One ID for both sides, or one per side. */
@@ -513,5 +551,6 @@ export type SettingRule =
   | SendSettingRule
   | BusSettingRule
   | FxParameterRule
+  | InsertParameterRule
   | BusSideSettingRule
   | GeqGainRule;

@@ -104,7 +104,14 @@ import {
   busType,
   channelStereoAssign,
 } from "./buses.js";
-import { busInsertFxOn, busInsertFxType, channelInsertFxOn, channelInsertFxType } from "./insert-fx.js";
+import {
+  busInsertFxOn,
+  busInsertFxParameter,
+  busInsertFxType,
+  channelInsertFxOn,
+  channelInsertFxParameter,
+  channelInsertFxType,
+} from "./insert-fx.js";
 import { busFxParameter, busFxType } from "./fx-return.js";
 import { busEqOn, busEqType, busGeqGain, busGeqLimit, busGeqLink, busGeqOn } from "./output-eq.js";
 import {
@@ -158,7 +165,7 @@ import { integrationActive, integrationPostFaderSource, knobBank, panelSendsTarg
 import { knobAssignment } from "./knob.js";
 import { recorderCardPresent, recorderSource, recorderState, recorderTrackCount, sceneCurrent, sceneCursor } from "./scene-recorder.js";
 import { canonicalRequest, type DecimalValue } from "../catalog/decimal.js";
-import type { DryRunPlan, Reading, UnverifiedCondition, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
+import type { AffectedConditions, DryRunPlan, Reading, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
 
 type Target<K extends SettingId> = SettingTypes[K]["target"];
 type Value<K extends SettingId> = SettingTypes[K]["value"];
@@ -199,7 +206,7 @@ export interface WriteHandler<K extends SettingId> extends ReadHandler<K> {
    */
   dryRun?: {
     (context: OperationContext, target: Target<K>, value: Input<K>): Promise<VerifiedPlan<Input<K>>>;
-    (context: OperationContext, target: Target<K>, value: Input<K>, affected: ReadonlySet<UnverifiedCondition>): Promise<DryRunPlan<Input<K>>>;
+    (context: OperationContext, target: Target<K>, value: Input<K>, affected: AffectedConditions): Promise<DryRunPlan<Input<K>>>;
   };
   write(context: OperationContext, target: Target<K>, value: Input<K>): Promise<WriteResult<Input<K>>>;
 }
@@ -298,6 +305,8 @@ export const settingHandlers: SettingHandlers = {
   "channel.insert-fx.on": channelInsertFxOn,
   "bus.insert-fx.type": busInsertFxType,
   "bus.insert-fx.on": busInsertFxOn,
+  "channel.insert-fx.parameter": channelInsertFxParameter,
+  "bus.insert-fx.parameter": busInsertFxParameter,
   "bus.fx.type": busFxType,
   "bus.fx.parameter": busFxParameter,
   "bus.eq.type": busEqType,
@@ -512,7 +521,7 @@ export function dryRunSetting<A extends WriteArgs | DecimalWriteArgs>(
  */
 export function dryRunSettingAfter<A extends WriteArgs | DecimalWriteArgs>(
   context: OperationContext,
-  affected: ReadonlySet<UnverifiedCondition>,
+  affected: AffectedConditions,
   ...[id, target, value]: A
 ): Promise<DryRunPlan<Planned<A>>> {
   return settled(() => {

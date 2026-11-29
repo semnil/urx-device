@@ -90,5 +90,8 @@ export function targetsOf(rule: SettingRule, model: Model): object[] {
     case "fx-parameter":
       // Resolved from the file's selected effect per FX bus (F06-F, F18-R), not enumerated here.
       return [];
+    case "insert-parameter":
+      // CURRENT plans no Insert-FX effect parameter.
+      return [];
   }
 }

@@ -33,6 +33,22 @@ export type UnverifiedCondition =
   | "follow_usb_off";
 
 /**
+ * An Insert-FX holder whose selector an earlier unsent write can change
+ * (F06-P-A): `input N` (a mono channel), `output BUS`, or every holder of a
+ * domain, `input *` / `output *`.
+ */
+export type InsertHolderMark = `insert-holder ${"input" | "output"} ${string}`;
+
+/**
+ * What earlier unsent writes can change, as a dry run after them takes it
+ * (O13): the conditions, and the Insert-FX holders whose selector such a
+ * write can change, as elements of the one set, so a copy keeps them. With
+ * `insert_layout_compatible`, a conflict at a named holder is unverified and
+ * a conflict at any other holder still fails.
+ */
+export type AffectedConditions = ReadonlySet<UnverifiedCondition | InsertHolderMark>;
+
+/**
  * A dry run's plan (O13): the requested value, the value it would send, or
  * null where that needs a context an unsent write can change, and the
  * conditions left unverified, in check order.

@@ -100,8 +100,18 @@ export const PHASES: readonly { readonly phase: number; readonly settings: reado
       "bus.geq.gain",
     ],
   },
-  // Selectors, then (shared engine parameters, unbound until F06-P evidence), then On.
-  { phase: 6, settings: ["channel.insert-fx.type", "bus.insert-fx.type", "channel.insert-fx.on", "bus.insert-fx.on"] },
+  // Selectors, then the shared engine parameters, then On.
+  {
+    phase: 6,
+    settings: [
+      "channel.insert-fx.type",
+      "bus.insert-fx.type",
+      "channel.insert-fx.parameter",
+      "bus.insert-fx.parameter",
+      "channel.insert-fx.on",
+      "bus.insert-fx.on",
+    ],
+  },
   { phase: 7, settings: ["bus.fx.type", "bus.fx.parameter"] },
   {
     phase: 8,
