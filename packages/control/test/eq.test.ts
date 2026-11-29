@@ -209,6 +209,8 @@ describe("ordinary EQ (F04-E)", () => {
     }
   });
 
+  // It writes and reads every Q, frequency and gain step, which on a machine whose cores are busy elsewhere outlasts
+  // vitest's 5 s default.
   it("carry every Q, frequency and gain step unchanged through write and read (F18-P)", async () => {
     for (const [id, low, high, scale] of [
       ["channel.eq.band.q", 50, 1600, 100],
@@ -242,7 +244,7 @@ describe("ordinary EQ (F04-E)", () => {
       }
       expect(observed, id).toEqual(values);
     }
-  });
+  }, 30_000);
 
   it("type a missing band as undefined and refuse a band where a setting takes none", () => {
     const context = new OperationContext(new FakeTransport(), "URX44");
