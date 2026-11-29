@@ -15,6 +15,7 @@ import {
   previewSetting,
   readSetting,
   validateSetting,
+  writeAddressesOf,
   writeSetting,
   type ReadArgs,
   type WriteArgs,
@@ -125,6 +126,8 @@ describe("Insert-FX effect parameters (F06-P-A)", () => {
               const result = await writeAny(new OperationContext(writing, model), id, { ...target, effect, parameter }, request);
               expect([result.requested, result.planned], label).toEqual([request, request]);
               expect(trace(writing), label).toEqual([`get ${selector}`, ...others, `set ${engine}:${slot} ${wire}`]);
+              // The address the write sent to, named without traffic.
+              expect(writeAddressesOf(model, id, { ...target, effect, parameter }).map(({ paramId, x, y }) => `${x === "0" ? "" : `${x}+`}${at(paramId, Number(y))}`), label).toEqual([at(engine, slot)]);
             }
           }
         }
