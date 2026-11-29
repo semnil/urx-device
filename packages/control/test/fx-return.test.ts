@@ -106,6 +106,8 @@ describe("FX returns (F06-F, F06-V)", () => {
     expect(none.calls).toEqual([]);
   });
 
+  // It writes and reads every raw value of every parameter, which on a machine whose cores are busy elsewhere outlasts
+  // vitest's 5 s default.
   it("round-trip every raw of every tabled or ranged parameter at its slot", async () => {
     const effects = FX_RETURN_RULES["bus.fx.parameter"].effects;
     for (const [effect, rule] of Object.entries(effects)) {
@@ -123,7 +125,7 @@ describe("FX returns (F06-F, F06-V)", () => {
         }
       }
     }
-  });
+  }, 30_000);
 
   it("check the F06-V tables, filters with THRU and the delay write grids", async () => {
     expect(INITIAL_DELAY_DECIMS.length).toBe(128);
