@@ -1249,7 +1249,7 @@ fn scripted(end_before_write: Option<usize>) -> Scripted {
             sent_unregistrations: std::sync::atomic::AtomicU64::new(0),
             sent_gets: std::sync::atomic::AtomicU64::new(0),
             sent_sets: std::sync::atomic::AtomicU64::new(0),
-            on_end: None,
+            on_end: std::sync::Mutex::new(None),
             response_gate: std::sync::Mutex::new(None),
             first_byte_gate: std::sync::Mutex::new(None),
             receipt_gate: std::sync::Mutex::new(None),
@@ -5780,9 +5780,10 @@ fn an_end_handler_is_not_told_of_a_close_the_caller_makes() {
 
 #[test]
 fn an_end_handler_is_told_after_the_requests_waiting_at_the_end_are_completed() {
-    // The unit closes the link when the first parameter request arrives.
+    // The unit closes the link once the first parameter request has arrived and the test has queued the second.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    let (queued, close) = mpsc::channel::<()>();
     thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let mut writer = stream.try_clone().unwrap();
@@ -5791,7 +5792,10 @@ fn an_end_handler_is_told_after_the_requests_waiting_at_the_end_are_completed() 
             let reply = match uri_of(&request) {
                 "/vd/synchronize" => get_reply("/vd/synchronize", online(ID)),
                 "/vd/device" => get_reply("/vd/device", firmware()),
-                _ => return,
+                _ => {
+                    let _ = close.recv_timeout(Duration::from_secs(10));
+                    return;
+                }
             };
             writer.write_all(&reply).unwrap();
         }
@@ -5817,6 +5821,7 @@ fn an_end_handler_is_told_after_the_requests_waiting_at_the_end_are_completed() 
         );
         outcomes.push(rx);
     }
+    queued.send(()).unwrap();
     for rx in &outcomes {
         assert!(matches!(
             outcome(rx),
@@ -5837,5 +5842,163 @@ fn an_end_handler_is_told_after_the_requests_waiting_at_the_end_are_completed() 
             "waiting".to_string(),
             "end ConnectionLost".to_string()
         ]
+    );
+}
+
+#[test]
+fn an_end_handler_is_told_only_after_a_cancellation_has_completed_what_it_took() {
+    // The unit answers nothing after the handshake, and closes the link when the test says.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (hang_up, hung_up) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        for request in BufReader::new(stream).lines() {
+            let request: Value = serde_json::from_str(&request.unwrap()).unwrap();
+            let reply = match uri_of(&request) {
+                "/vd/synchronize" => get_reply("/vd/synchronize", online(ID)),
+                "/vd/device" => get_reply("/vd/device", firmware()),
+                _ => {
+                    let _ = hung_up.recv_timeout(Duration::from_secs(10));
+                    return;
+                }
+            };
+            writer.write_all(&reply).unwrap();
+        }
+    });
+    let (handler, told) = told();
+    let connection =
+        Arc::new(open_ending(port, ID, &options(), &Control::new(), None, handler).unwrap());
+    let on_wire = connection.create_operation().unwrap();
+    let waiting = connection.create_operation().unwrap();
+    let _first = submit(&connection, &on_wire, Request::GetNumeric(address(1)));
+    // The waiting request's completion holds until released.
+    let (release, released) = mpsc::channel::<()>();
+    let (completed_tx, completed) = mpsc::channel();
+    connection.submit_adopted(&waiting, Request::GetNumeric(address(2)), move |outcome| {
+        let _ = released.recv_timeout(Duration::from_secs(10));
+        let _ = completed_tx.send(outcome);
+    });
+    // The cancellation takes the waiting request and runs its completion on its own thread.
+    let canceller = thread::spawn(move || waiting.cancel());
+    thread::sleep(Duration::from_millis(100));
+    // The link closes meanwhile: the connection ends of itself.
+    hang_up.send(()).unwrap();
+    wait_until(|| connection.terminal().is_some());
+    // Not told while the cancellation's completion is still running.
+    assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
+    release.send(()).unwrap();
+    assert!(completed.recv_timeout(Duration::from_secs(10)).is_ok());
+    canceller.join().unwrap();
+    assert_eq!(
+        told.recv_timeout(Duration::from_secs(10)),
+        Ok(RequestCause::ConnectionLost)
+    );
+}
+
+#[test]
+fn an_end_handler_is_let_go_once_told_and_when_the_worker_ends_without_an_end() {
+    // Told of the connection's own end: let go then, before the close.
+    let lost_idle = Peer::serve(|request| match uri_of(request) {
+        "/vd/synchronize" => vec![get_reply("/vd/synchronize", online(ID))],
+        _ => vec![
+            get_reply("/vd/device", firmware()),
+            line(
+                json!({ "vdp": { "method": "notify", "uri": "/vd/synchronize", "data": { "sync_status": "offline" } } }),
+            ),
+        ],
+    });
+    let held = Arc::new(());
+    let (tx, rx) = mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let kept = Arc::clone(&held);
+    let handler: EndHandler = Arc::new(move |cause| {
+        let _ = &kept;
+        let _ = tx.lock().unwrap().send(cause);
+    });
+    let connection = open_ending(
+        lost_idle.port,
+        ID,
+        &options(),
+        &Control::new(),
+        None,
+        handler,
+    )
+    .unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)),
+        Ok(RequestCause::ConnectionLost)
+    );
+    wait_until(|| Arc::strong_count(&held) == 1);
+    let _ = connection.close(TEARDOWN);
+    // Closed by the caller without such an end: let go when the worker ends.
+    let peer = unit(plain);
+    let kept = Arc::clone(&held);
+    let handler: EndHandler = Arc::new(move |_| {
+        let _ = &kept;
+    });
+    let connection =
+        open_ending(peer.port, ID, &options(), &Control::new(), None, handler).unwrap();
+    assert_eq!(Arc::strong_count(&held), 2);
+    assert_eq!(connection.close(TEARDOWN), CloseOutcome::Closed);
+    wait_until(|| Arc::strong_count(&held) == 1);
+}
+
+#[test]
+fn an_end_handler_is_not_told_of_a_close_made_as_soon_as_the_connection_opened() {
+    let peer = unit(plain);
+    for _ in 0..30 {
+        let (handler, rx) = told();
+        let connection =
+            open_ending(peer.port, ID, &options(), &Control::new(), None, handler).unwrap();
+        let _ = connection.close(TEARDOWN);
+        assert_eq!(connection.terminal(), None);
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[test]
+fn an_end_handler_stays_for_an_end_after_a_cancellation_completed_before_it() {
+    // The unit answers nothing after the handshake, and closes the link when the test says.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (hang_up, hung_up) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        for request in BufReader::new(stream).lines() {
+            let request: Value = serde_json::from_str(&request.unwrap()).unwrap();
+            let reply = match uri_of(&request) {
+                "/vd/synchronize" => get_reply("/vd/synchronize", online(ID)),
+                "/vd/device" => get_reply("/vd/device", firmware()),
+                _ => {
+                    let _ = hung_up.recv_timeout(Duration::from_secs(10));
+                    return;
+                }
+            };
+            writer.write_all(&reply).unwrap();
+        }
+    });
+    let (handler, told) = told();
+    let connection = open_ending(port, ID, &options(), &Control::new(), None, handler).unwrap();
+    let on_wire = connection.create_operation().unwrap();
+    let waiting = connection.create_operation().unwrap();
+    let _first = submit(&connection, &on_wire, Request::GetNumeric(address(1)));
+    let cancelled = submit(&connection, &waiting, Request::GetNumeric(address(2)));
+    // The cancellation completes what it took before any end: nothing is told, and the handler stays.
+    waiting.cancel();
+    assert!(matches!(
+        outcome(&cancelled),
+        Outcome::Failure {
+            failure: RequestFailure::Cancelled { .. },
+            ..
+        }
+    ));
+    assert!(told.recv_timeout(Duration::from_millis(100)).is_err());
+    hang_up.send(()).unwrap();
+    assert_eq!(
+        told.recv_timeout(Duration::from_secs(10)),
+        Ok(RequestCause::ConnectionLost)
     );
 }
