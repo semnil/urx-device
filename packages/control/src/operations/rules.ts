@@ -571,6 +571,13 @@ export function busRuleSetting<V, I = V>(rule: BusSettingRule) {
 }
 
 /** A stop table in units of 1 / scale, raw = index (a context-stops rule's chosen table). */
+/**
+ * The value a setting at a target is taken to hold, in the form its write
+ * takes (a number as `{ decimal }`), for a decoding that depends on it;
+ * undefined where it is not known.
+ */
+export type HeldValue = (id: string, target: object) => unknown;
+
 function contextCodec(rule: ContextStopsRule, stops: readonly number[]): Codec {
   return stopsCodec({ kind: "stops", unit: rule.unit, stops, scale: rule.scale, ordinal: 0 });
 }
@@ -700,6 +707,29 @@ export function fxParameterSetting<V>(rule: FxParameterRule) {
     /** The one address the parameter's write sends to, the FX array's slot, after the same static checks; no traffic. */
     writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
       return [leaf(resolve(model, target))];
+    },
+    /**
+     * The decoding of a stored value at the parameter's slot, as its read
+     * decodes it for the effect the target names, after the same static
+     * checks; no traffic. A REV-X time decodes by the Room Size `held` gives,
+     * the parameter at its context slot; undefined where that is not known.
+     */
+    decoder(model: string, target: unknown, held: HeldValue): ((raw: string) => V | undefined) | undefined {
+      const resolved = resolve(model, target);
+      const value = resolved.field.value;
+      if (value.kind !== "context-stops") {
+        const codec = codecOf(value);
+        return (raw) => codec.decode(raw) as V | undefined;
+      }
+      const room = Object.entries(rule.effects[resolved.effect]?.parameters ?? {}).find(([, field]) => field?.slot === value.contextSlot);
+      const field = room?.[1];
+      if (room === undefined || field === undefined || field.value.kind === "context-stops") return undefined;
+      const planned = codecOf(field.value).plan(canonicalRequest(held("bus.fx.parameter", { bus: resolved.bus, effect: resolved.effect, parameter: room[0] })));
+      const tables = value.contexts[resolved.effect] ?? [];
+      const index = planned === undefined || planned === "unsupported" ? undefined : decodeInteger(planned.raw as string, 0, tables.length - 1);
+      if (index === undefined) return undefined;
+      const codec = contextCodec(value, tables[index] as readonly number[]);
+      return (raw) => codec.decode(raw) as V | undefined;
     },
     async read(context: OperationContext, target: unknown): Promise<Reading<V>> {
       const resolved = resolve(context.model, target);
@@ -870,6 +900,11 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
     /** The one address the parameter's write sends to, the engine's slot, after the same static checks; no traffic. */
     writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
       return [resolve(model, target).leaf];
+    },
+    /** The decoding of a stored value at the parameter's engine slot, as its read decodes it, after the same static checks; no traffic. */
+    decoder(model: string, target: unknown): (raw: string) => V | undefined {
+      const { codec } = resolve(model, target);
+      return (raw) => codec.decode(raw) as V | undefined;
     },
     async read(context: OperationContext, target: unknown): Promise<Reading<V>> {
       const resolved = resolve(context.model, target);
