@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { MONO_CHANNELS } from "../src/catalog/channels.js";
 import { FX_RETURN_RULES } from "../src/catalog/fx-return.js";
+import { INSERT_FX_PARAMETER_RULES } from "../src/catalog/insert-fx.js";
+import type { InsertEffectRule } from "../src/catalog/rules.js";
 import { HI_Z_JACKS, INPUT_JACKS, SOURCE_TOKENS } from "../src/catalog/inputs.js";
 import type { Model } from "../src/catalog/models.js";
 import { settingDefinitions, type SettingDefinitionBase, type SettingId } from "../src/catalog/settings.js";
@@ -69,6 +71,22 @@ function synthesize(model: Model, overrides: Record<string, number | string> = {
       if (field === undefined) continue;
       const codec = field.value.kind === "context-stops" ? undefined : codecOf(field.value);
       put(array, 0, field.slot, codec === undefined ? 0 : (CANDIDATES.find((raw) => codec.decode(`${raw}`) !== undefined) as number));
+    }
+  }
+  // Every engine array an effect can use, at a decodable stored value per slot: Guitar (697) in Clean's layout,
+  // Pitch Fix (701), the input Compander (689), and the output dynamics (693) in the Multi-band compressor's.
+  for (const [effect, setting] of [
+    ["clean", "channel.insert-fx.parameter"],
+    ["pitch-fix", "channel.insert-fx.parameter"],
+    ["compander-h", "channel.insert-fx.parameter"],
+    ["multi-band-comp", "bus.insert-fx.parameter"],
+  ] as const) {
+    const engine: InsertEffectRule | undefined = (INSERT_FX_PARAMETER_RULES[setting].effects as Record<string, InsertEffectRule | undefined>)[effect];
+    for (const field of Object.values(engine?.parameters ?? {})) {
+      if (field === undefined) continue;
+      const codec = codecOf(field.value);
+      const raw = CANDIDATES.find((each) => codec.decode(`${each}`) !== undefined) as number;
+      for (const slot of "bands" in field ? Object.values(field.bands) : [field.slot]) put(engine?.engine as number, 0, slot as number, raw);
     }
   }
   put(766, 0, 0, 48000);
@@ -293,7 +311,7 @@ describe("CURRENT composition (K36, F18)", () => {
     // FX 1 holds a Delay now; the file selects REV-X Hall. FX 2 already holds the file's Rev.R3 Hall.
     class Unit extends FakeTransport {
       override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
-        const value = { 895: "0", 766: "48000", 679: "1024", 683: "768" }[address.paramId] ?? "0";
+        const value = { 895: "0", 766: "48000", 679: "1024", 683: "768", 135: "256", 578: "1792", 671: "1792" }[address.paramId] ?? "0";
         this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
         return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
       }
@@ -332,7 +350,7 @@ describe("CURRENT composition (K36, F18)", () => {
       // The lock off, the file's rate, FX 1 and FX 2 holding the file's effects, and STEREO on Flex12GEQ.
       class Unit extends FakeTransport {
         override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
-          const value = ({ 895: "0", 766: "48000", 679: "0", 683: "768", 497: "2" } as Record<number, string>)[address.paramId] ?? "0";
+          const value = ({ 895: "0", 766: "48000", 679: "0", 683: "768", 497: "2", 135: "256", 578: "1792", 671: "1792" } as Record<number, string>)[address.paramId] ?? "0";
           this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
           return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
         }
@@ -1560,5 +1578,154 @@ describe("CURRENT composition (K36, F18)", () => {
     const guard = await ConsoleLockGuard.open(context);
     expect(outcomes(await applyCurrent(context, head, { guard }))).toEqual([null, null, "accepted", "accepted"]);
     await guard.release();
+  });
+});
+
+describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
+  const NONE = 4294967295;
+  const params = (plan: ReturnType<typeof planCurrent>, setting = "channel.insert-fx.parameter") =>
+    plan.steps.filter((s) => s.setting === setting).map((s) => {
+      const target = s.target as { channel?: number; bus?: string; effect: string; parameter: string; band?: string };
+      return `${target.channel ?? target.bus} ${target.effect} ${target.parameter}${target.band === undefined ? "" : ` ${target.band}`}`;
+    });
+  const omitted = (plan: ReturnType<typeof planCurrent>, setting: string) =>
+    plan.omissions.filter((o) => o.setting === setting).map((o) => `${(o.target as { parameter: string }).parameter} ${o.reason}`);
+  const CLEAN = ["blend", "volume", "distortion", "bass", "middle", "treble", "presence", "output", "speaker-type", "mic-position", "modulation", "mod-speed", "mod-depth", "gate", "gate-level"];
+  const MBC_MANUAL = [
+    ...["low", "mid", "high"].flatMap((band) => ["attack", "threshold", "ratio", "gain", "bypass"].map((name) => `${name} ${band}`)),
+    "xover-low-mid",
+    "xover-mid-high",
+    "release",
+    "out-gain",
+  ];
+
+  it("send each engine the file selects once, at its first holder with that holder's type, between the selectors and the On switches", () => {
+    for (const model of models) {
+      // The synthesized file: every mono channel on Clean, every output on the Multi-band compressor.
+      const plan = planCurrent(synthesize(model), model);
+      expect(params(plan), model).toEqual(CLEAN.map((name) => `1 clean ${name}`));
+      expect(params(plan, "bus.insert-fx.parameter"), model).toEqual(["one-knob-on", "one-knob-level", ...MBC_MANUAL].map((name) => `stereo multi-band-comp ${name}`));
+      const phase6 = plan.steps.filter((s) => s.phase === 6).map((s) => s.setting);
+      const blocks = phase6.filter((setting, index) => index === 0 || phase6[index - 1] !== setting);
+      expect(blocks, model).toEqual(["channel.insert-fx.type", "bus.insert-fx.type", "channel.insert-fx.parameter", "bus.insert-fx.parameter", "channel.insert-fx.on", "bus.insert-fx.on"]);
+      // Planned at execution: each step makes its own selector checks there.
+      expect(plan.steps.filter((s) => s.setting.endsWith(".insert-fx.parameter")).every((s) => s.planned === null), model).toBe(true);
+    }
+    // Each family's engine once, in holder order; the H and S Companders share one, at the first, with its own type.
+    const mixed = planCurrent(
+      // The output engine holds Compander values here: Ratio 1 and Width 1 dB.
+      synthesize("URX44V", { "135:0": NONE, "135:1": 512, "135:2": 1794, "135:3": 1793, "578:0": NONE, "671:0": 1793, "671:2": 1794, "693:7": 100, "693:11": 100 }),
+      "URX44V",
+    );
+    const engines = [...new Set(params(mixed).map((row) => row.split(" ").slice(0, 2).join(" ")))];
+    expect(engines).toEqual(["2 pitch-fix", "3 compander-s"]);
+    expect(params(mixed).filter((row) => row.startsWith("3 "))).toEqual(["threshold", "ratio", "attack", "release", "gain", "width"].map((name) => `3 compander-s ${name}`));
+    expect(params(mixed, "bus.insert-fx.parameter")).toEqual(["threshold", "ratio", "attack", "release", "gain", "width"].map((name) => `mix-1 compander-h ${name}`));
+    // No holder selected: no parameter, and the engines' stored values are not required.
+    const none = { "135:0": NONE, "135:1": NONE, "578:0": NONE, "671:0": NONE, "671:2": NONE };
+    const empty = planCurrent(synthesize("URX22", { ...none, "697:7": 999, "693:26": 999 }), "URX22");
+    expect([...params(empty), ...params(empty, "bus.insert-fx.parameter")]).toEqual([]);
+  });
+
+  it("send each holder's stored On/Off once, after the engines, only where its file selector selects an effect", async () => {
+    const holders = (model: Model) => [
+      ...MONO_CHANNELS[model].map((channel) => ({ setting: "channel.insert-fx.on", target: { channel }, selector: `135:${channel - 1}`, on: `134:${channel - 1}` })),
+      { setting: "bus.insert-fx.on", target: { bus: "stereo" }, selector: "578:0", on: "577:0" },
+      { setting: "bus.insert-fx.on", target: { bus: "mix-1" }, selector: "671:0", on: "670:0" },
+      { setting: "bus.insert-fx.on", target: { bus: "mix-2" }, selector: "671:2", on: "670:2" },
+    ];
+    const onRows = (plan: ReturnType<typeof planCurrent>) =>
+      plan.steps.filter((s) => s.setting.endsWith(".insert-fx.on")).map((s) => `${JSON.stringify(s.target)} ${s.requested}`);
+    for (const model of models) {
+      for (const none of holders(model)) {
+        for (const stored of [0, 1]) {
+          // One holder on none, its switch stored On or Off or missing; every other holder keeps its effect and its switch On.
+          const others = holders(model).filter((h) => h.selector !== none.selector);
+          const overrides = Object.fromEntries([[none.selector, NONE], [none.on, stored], ...others.map((h) => [h.on, 1])]);
+          for (const file of [synthesize(model, overrides), synthesize(model, { ...overrides, [none.on]: undefined as never })]) {
+            const plan = planCurrent(file, model);
+            expect(onRows(plan), `${model} ${JSON.stringify(none.target)} ${stored}`).toEqual(others.map((h) => `${JSON.stringify(h.target)} true`));
+            // Each On after every engine value.
+            const lastParameter = plan.steps.map((s) => s.setting).lastIndexOf("bus.insert-fx.parameter");
+            const firstOn = plan.steps.findIndex((s) => s.setting.endsWith(".insert-fx.on"));
+            expect(firstOn, model).toBeGreaterThan(Math.max(lastParameter, plan.steps.map((s) => s.setting).lastIndexOf("channel.insert-fx.parameter")));
+          }
+        }
+      }
+      // Every holder on none: no On/Off is planned, sent or previewed.
+      const all = Object.fromEntries(holders(model).flatMap((h) => [[h.selector, NONE], [h.on, 1]]));
+      const plan = planCurrent(synthesize(model, all), model);
+      expect(onRows(plan), model).toEqual([]);
+      class Unit extends FakeTransport {
+        override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
+          const value = ({ 895: "0", 766: "48000", 679: "0", 683: "768" } as Record<number, string>)[address.paramId] ?? "0";
+          this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
+          return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
+        }
+        override setNumeric(address: { paramId: number; x: string; y: string }, value: string, request: Parameters<FakeTransport["setNumeric"]>[2]): Promise<unknown> {
+          this.calls.push({ method: "setNumeric", address: address as never, value: value as never, ticket: request.requestTicket });
+          return Promise.resolve({ kind: "success", value: null, evidence: { state: "accepted" } });
+        }
+      }
+      for (const dryRun of [false, true]) {
+        const unit = new Unit();
+        const context = new OperationContext(unit, model);
+        const guard = await ConsoleLockGuard.open(context);
+        // Phase 6 alone: every selector, then (with no holder) nothing else.
+        const phase6 = { ...plan, steps: plan.steps.filter((s) => s.phase === 6), omissions: [] };
+        expect(phase6.steps.every((s) => s.setting.endsWith(".insert-fx.type")), model).toBe(true);
+        const result = await applyCurrent(context, phase6, { guard, dryRun });
+        await guard.release();
+        expect(result.error, `${model} dry ${dryRun}`).toBeNull();
+        expect(unit.calls.filter((c) => c.method === "setNumeric").length, `${model} dry ${dryRun}`).toBe(dryRun ? 0 : phase6.steps.length);
+        expect(result.steps.filter((s) => s.setting.endsWith(".insert-fx.on")), `${model} dry ${dryRun}`).toEqual([]);
+        expect(unit.calls.filter((c) => c.method === "setNumeric" && [134, 577, 670].includes(c.address.paramId)), `${model} dry ${dryRun}`).toEqual([]);
+      }
+    }
+  });
+
+  it("refuse a file whose selected layouts conflict on one engine, or whose selected layout has a missing or invalid value", () => {
+    const refusal = (model: Model, overrides: Record<string, number | string>) => {
+      try {
+        planCurrent(synthesize(model, overrides), model);
+        return "planned";
+      } catch (error) {
+        return operationFailureOf(error)?.code;
+      }
+    };
+    expect(refusal("URX22", { "135:0": 256, "135:1": 257 })).toBe("invalid_input");
+    expect(refusal("URX44", { "135:0": 256, "135:3": 259 })).toBe("invalid_input");
+    expect(refusal("URX22", { "578:0": 1793, "671:0": 1792 })).toBe("invalid_input");
+    expect(refusal("URX22", { "578:0": NONE, "671:0": 1792, "671:2": 1794 })).toBe("invalid_input");
+    // Compatible: the same Guitar variant, Pitch Fix and a Compander beside it; H and S on the outputs.
+    expect(refusal("URX44V", { "135:0": 256, "135:1": 256, "135:2": 512, "135:3": 1793 })).toBe("planned");
+    expect(refusal("URX22", { "578:0": 1793, "671:0": 1794, "671:2": NONE, "693:7": 100, "693:11": 100 })).toBe("planned");
+    // A selected layout's value, omitted from sending or not, is required and checked.
+    expect(refusal("URX22", { "697:7": 101 })).toBe("invalid_input");
+    expect(refusal("URX22", { "697:7": undefined as never })).toBe("invalid_input");
+    expect(refusal("URX22", { "693:6": 1, "693:26": 999 })).toBe("invalid_input");
+    expect(refusal("URX22", { "135:0": 512, "135:1": NONE, "701:34": 1, "701:22": 2 })).toBe("invalid_input");
+  });
+
+  it("follow the Multi-band compressor's 1-knob and Pitch Fix's MIDI Control and Scale for what is sent (F18-N-A)", () => {
+    // 1-knob On: On, then Level; the 19 manual parameters are omitted as device-controlled.
+    const knob = planCurrent(synthesize("URX44", { "693:6": 1 }), "URX44");
+    expect(params(knob, "bus.insert-fx.parameter")).toEqual(["stereo multi-band-comp one-knob-on", "stereo multi-band-comp one-knob-level"]);
+    expect(omitted(knob, "bus.insert-fx.parameter")).toEqual(MBC_MANUAL.map((name) => `${name.split(" ")[0]} device_controlled`));
+    // Pitch Fix on CH 1: MIDI Enable, Realtime, Key, Scale, then the notes only with Enable Off and Scale Custom.
+    const pitch = (overrides: Record<string, number>) => planCurrent(synthesize("URX22", { "135:0": 512, "135:1": NONE, ...overrides }), "URX22");
+    const head = ["midi-enable", "midi-realtime", "key", "scale"];
+    const notes = ["c", "c-sharp", "d", "d-sharp", "e", "f", "f-sharp", "g", "g-sharp", "a", "a-sharp", "b"].map((pitchClass) => `note-${pitchClass}`);
+    const rest = ["coarse", "fine", "formant", "correction", "mix", "speed", "tolerance", "limit-low", "limit-high"];
+    const sent = (plan: ReturnType<typeof planCurrent>) => params(plan).map((row) => row.split(" ")[2]);
+    expect(sent(pitch({ "701:34": 0, "701:16": 0 }))).toEqual([...head, ...notes, ...rest]);
+    for (const overrides of [{ "701:34": 1, "701:16": 0 }, { "701:34": 0, "701:16": 2 }, { "701:34": 1, "701:35": 1, "701:16": 7 }] as Record<string, number>[]) {
+      const plan = pitch(overrides);
+      expect(sent(plan), JSON.stringify(overrides)).toEqual([...head, ...rest]);
+      expect(omitted(plan, "channel.insert-fx.parameter"), JSON.stringify(overrides)).toEqual(notes.map((note) => `${note} device_controlled`));
+    }
+    // Enable Off with Realtime On is sent as stored, not normalized.
+    const stored = pitch({ "701:34": 0, "701:35": 1, "701:16": 0 }).steps.filter((s) => s.setting === "channel.insert-fx.parameter").slice(0, 2);
+    expect(stored.map((s) => s.requested)).toEqual([false, true]);
   });
 });
