@@ -39,8 +39,22 @@ export interface ApplyResult {
    * a dry-run) and the observation released.
    */
   readonly error: string | null;
+  /**
+   * The import's own first stopping cause, apart from the rate observation's
+   * release: the model, the lock, the rate, a step's failure or a stop such
+   * as an interruption; null when nothing stopped it. Where `error` is set and
+   * this is null, `error` is the release's failure alone.
+   */
+  readonly stop: string | null;
   /** The rate observation's release failure code, reported even after an earlier failure; null when released or never registered. */
   readonly cleanup: string | null;
+  /**
+   * How many steps, in plan order, the import began: each one before the
+   * last was sent and accepted (or previewed, in a dry run), and the last one
+   * is the step it stopped at where that step carries an error. 0 when it
+   * stopped before its first step, the plan's length when it began them all.
+   */
+  readonly reached: number;
   /**
    * A cause found after `error` had stopped the import (E3): the lock read's
    * or the rate read's own failure, or a rate condition (L5) the rate read or
@@ -279,14 +293,15 @@ export async function applyCurrent(
 ): Promise<ApplyResult> {
   const results: StepResult[] = plan.steps.map((step) => ({ ...step, outcome: "not_sent", error: null, unverified: [] }));
   if (context.model !== plan.model) {
-    return { steps: results, error: "invalid_input", cleanup: null, later: null };
+    return { steps: results, error: "invalid_input", stop: "invalid_input", cleanup: null, later: null, reached: 0 };
   }
   let detach: () => void;
   try {
     detach = await options.guard.begin(context);
   } catch (error) {
     const failure = operationFailureOf(error);
-    return { steps: results, error: failure?.code ?? "internal_error", cleanup: null, later: failure?.later ?? null };
+    const code = failure?.code ?? "internal_error";
+    return { steps: results, error: code, stop: code, cleanup: null, later: failure?.later ?? null, reached: 0 };
   }
   try {
     return await run(context, plan, results, options.dryRun === true, options.pending ?? new PendingEffects());
@@ -297,6 +312,7 @@ export async function applyCurrent(
 
 async function run(context: OperationContext, plan: CurrentPlan, results: StepResult[], dryRun: boolean, pending: PendingEffects): Promise<ApplyResult> {
   const record = new ImportRecord(context);
+  const progress = { reached: 0 };
   const fileRate = dryRun ? [...pending.affectingFileRate()] : [];
   const rate = await watchRate(context, plan.fileRate, record, fileRate.length > 0);
   let cleanup: string | null;
@@ -305,14 +321,14 @@ async function run(context: OperationContext, plan: CurrentPlan, results: StepRe
       // The rate is one check for the whole import; its first step carries the condition.
       const first = results[0];
       if (first !== undefined && fileRate.length > 0) results[0] = { ...first, unverified: fileRate };
-      await runSteps(context, plan, results, record, dryRun, pending);
+      await runSteps(context, plan, results, record, dryRun, pending, progress);
     }
   } finally {
     cleanup = await rate.release();
   }
   // E3, in the order the import met them: the first event that stopped it (for a dry run, whose result is
   // settled only now, a stop during the release included), then a release failure.
-  return { steps: results, error: record.error ?? cleanup, cleanup, later: record.later };
+  return { steps: results, error: record.error ?? cleanup, stop: record.error, cleanup, later: record.later, reached: progress.reached };
 }
 
 async function runSteps(
@@ -322,6 +338,7 @@ async function runSteps(
   record: ImportRecord,
   dryRun: boolean,
   pending: PendingEffects,
+  progress: { reached: number },
 ): Promise<void> {
   // O13: in a dry run nothing is sent, so every earlier step stays a pending change to what later steps check.
   const failWith = (index: number, error: unknown, outcome: WriteOutcome): void => {
@@ -335,6 +352,7 @@ async function runSteps(
     record.failure(failure?.code ?? "internal_error", failure?.phase ?? "delivery", false);
   };
   for (const [index, step] of plan.steps.entries()) {
+    progress.reached = index + 1;
     const args = [step.setting, step.target, step.requested] as unknown as WriteArgs;
     // A dry run sends no write, so it checks the stop itself before each step.
     const stop = dryRun ? context.stopping : undefined;
