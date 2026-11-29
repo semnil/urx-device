@@ -6003,11 +6003,13 @@ fn an_end_handler_stays_for_an_end_after_a_cancellation_completed_before_it() {
     );
 }
 
-/// A unit that answers the handshake, then nothing, and closes the link when told.
-fn hanging_unit() -> (u16, mpsc::Sender<()>) {
+/// A unit that answers the handshake, then nothing: it says when the first
+/// parameter request has arrived, and closes the link when told.
+fn hanging_unit() -> (u16, mpsc::Sender<()>, Receiver<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (hang_up, hung_up) = mpsc::channel::<()>();
+    let (arrived, reached) = mpsc::channel::<()>();
     thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let mut writer = stream.try_clone().unwrap();
@@ -6017,6 +6019,7 @@ fn hanging_unit() -> (u16, mpsc::Sender<()>) {
                 "/vd/synchronize" => get_reply("/vd/synchronize", online(ID)),
                 "/vd/device" => get_reply("/vd/device", firmware()),
                 _ => {
+                    let _ = arrived.send(());
                     let _ = hung_up.recv_timeout(Duration::from_secs(10));
                     return;
                 }
@@ -6024,12 +6027,12 @@ fn hanging_unit() -> (u16, mpsc::Sender<()>) {
             writer.write_all(&reply).unwrap();
         }
     });
-    (port, hang_up)
+    (port, hang_up, reached)
 }
 
 #[test]
 fn an_end_handler_waits_for_the_worker_delivering_a_result_though_another_owner_cancels() {
-    let (port, hang_up) = hanging_unit();
+    let (port, hang_up, _reached) = hanging_unit();
     let (handler, told) = told();
     let connection = open_ending(port, ID, &options(), &Control::new(), None, handler).unwrap();
     let on_wire = connection.create_operation().unwrap();
@@ -6055,7 +6058,7 @@ fn an_end_handler_waits_for_the_worker_delivering_a_result_though_another_owner_
 
 #[test]
 fn an_end_handler_is_told_after_a_close_took_a_request_though_the_connection_was_let_go() {
-    let (port, hang_up) = hanging_unit();
+    let (port, hang_up, reached) = hanging_unit();
     let (handler, told) = told();
     let connection =
         Arc::new(open_ending(port, ID, &options(), &Control::new(), None, handler).unwrap());
@@ -6071,6 +6074,8 @@ fn an_end_handler_is_told_after_a_close_took_a_request_though_the_connection_was
         let _ = released.recv_timeout(Duration::from_secs(10));
         let _ = completed_tx.send(outcome);
     });
+    // The close starts once the first request has reached the unit and the second waits behind it.
+    reached.recv_timeout(Duration::from_secs(10)).unwrap();
     let closing = Arc::clone(&connection);
     let closer = thread::spawn(move || closing.close(TEARDOWN));
     taken.recv_timeout(Duration::from_secs(10)).unwrap();
