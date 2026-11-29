@@ -123,9 +123,10 @@ export function k36Order<T extends { readonly setting: SettingId; readonly targe
       return { item, phase, entity: 0, rank: 0, order };
     }
     const { kind, position } = entityOf(item.target);
-    const ranks = KIND_RANKS.get(phase);
+    // Every phase number phaseOf gives here is a PHASES entry's, so it has its ranks.
+    const ranks = KIND_RANKS.get(phase) as ReadonlyMap<string, number>;
     // A target of a kind none of the phase's settings names comes after the kinds they name.
-    const kindRank = ranks?.get(kind) ?? ranks?.size ?? 0;
+    const kindRank = ranks.get(kind) ?? ranks.size;
     return { item, phase, entity: kindRank * 100_000 + position, rank: rank(phase, item), order };
   });
   keyed.sort((a, b) => a.phase - b.phase || a.entity - b.entity || a.rank - b.rank || a.order - b.order);
@@ -143,7 +144,7 @@ const DELAY_FIRST = ["sync", "bpm", "note"];
  */
 export function fxParameterOrder(effect: string): string[] {
   const rule: FxParameterRule = FX_RETURN_RULES["bus.fx.parameter"];
-  const parameters = Object.hasOwn(rule.effects, effect) ? (rule.effects[effect]?.parameters ?? {}) : {};
+  const parameters = (Object.hasOwn(rule.effects, effect) ? rule.effects[effect]?.parameters : undefined) ?? {};
   const names = Object.keys(parameters).filter((name) => parameters[name] !== undefined);
   if (names.includes("room-size")) return ["room-size", ...names.filter((name) => name !== "room-size")];
   if (!names.includes("sync")) return names;

@@ -161,6 +161,13 @@ describe("the K36 order and the settings the unit drives, public from ./operatio
     ];
     expect(k36Order(items, (item) => item.on).map((item) => item.setting)).toEqual(["input.hi-z", "input.phantom", "input.gain", "channel.fader", "knob.assignment"]);
     expect(k36Order(items).map((item) => item.setting)).toEqual(["input.phantom", "input.hi-z", "input.gain", "channel.fader", "knob.assignment"]);
+    // A target of a kind none of the phase's settings names goes after the kinds they name.
+    const names = [
+      { setting: "channel.name" as SettingId, target: { output: "main" } },
+      { setting: "bus.name" as SettingId, target: { bus: "stereo" } },
+      { setting: "channel.name" as SettingId, target: { channel: 1 } },
+    ];
+    expect(k36Order(names)).toEqual([names[2], names[1], names[0]]);
   });
 
   it("order an effect's parameters: REV-X Room Size first, Delay Sync, BPM and Note first and Delay Time last, the 1-knob and Pitch Fix's leading ones first", () => {

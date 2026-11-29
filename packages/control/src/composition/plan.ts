@@ -209,7 +209,8 @@ function planFxParameters(
       const field = effectRule.parameters[parameter];
       return field === undefined || field.value.kind === "context-stops" ? undefined : codecOf(field.value).decode(raw(field.slot));
     };
-    const driven = deviceDriven((setting, target) => (setting === "bus.fx.parameter" ? decoded((target as { parameter: string }).parameter) : undefined));
+    // deviceDriven asks only for the Delay Time's own effect's Sync.
+    const driven = deviceDriven((_setting, target) => decoded((target as { parameter: string }).parameter));
     for (const parameter of fxParameterOrder(effect)) {
       const field = effectRule.parameters[parameter];
       if (field === undefined) {
@@ -294,7 +295,8 @@ function planInsertParameters(
     });
     // The file's own values of the layout, which drive the 1-knob's manual parameters and Pitch Fix's notes (F18-X-A, F18-N-A).
     const named = (parameter: string) => fields.find((field) => field.parameter === parameter && field.band === undefined)?.requested;
-    const driven = deviceDriven((own, target) => (own === setting ? named((target as { parameter: string }).parameter) : undefined));
+    // deviceDriven asks only for parameters of the same effect at the same holder.
+    const driven = deviceDriven((_setting, target) => named((target as { parameter: string }).parameter));
     for (const field of fields) {
       if (driven(setting, field.target)) {
         omit(setting, field.target, "device_controlled");
