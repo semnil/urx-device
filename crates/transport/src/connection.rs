@@ -138,6 +138,10 @@ struct Item {
 struct State {
     waiting: VecDeque<Item>,
     waiting_bytes: usize,
+    /// Completions of waiting work taken out of the queue (by an end, a close
+    /// or a cancellation) that have not run yet; the end handler is told only
+    /// once none is left (`completed`).
+    completing: usize,
     closing: bool,
     /// Whether the worker holds a request it has not yet settled.
     active: bool,
@@ -243,6 +247,9 @@ struct Shared {
     sent_unregistrations: AtomicU64,
     sent_gets: AtomicU64,
     sent_sets: AtomicU64,
+    /// Told once that the connection ended of itself (see [`EndHandler`]),
+    /// then let go; let go too when the worker ends without such an end.
+    on_end: Mutex<Option<EndHandler>>,
     /// Holds the next sent request's response deadline from starting until
     /// signalled, for a case that closes while that request is on the wire.
     #[cfg(test)]
@@ -300,6 +307,16 @@ pub type NotificationHandler = Arc<dyn Fn(NotificationBatch) + Send + Sync>;
 
 /// Shown each notification record as it is queued for delivery; see [`open_observed`].
 pub type ReceiptObserver = Arc<dyn Fn(&NotificationRecord) + Send + Sync>;
+
+/// Told once that the connection ended of itself, with the cause
+/// [`Connection::terminal`] then reports (K37's terminal handler): a lost
+/// link, a frame or an overflow that ends it, or another failure that ends
+/// it. A close the caller makes is not such an end. It is called once every
+/// request on the wire or waiting at that end has been completed, by the thread
+/// that completed the last of them: the connection's worker, the caller of a
+/// cancellation that took one, or the thread a close hands its taken requests
+/// to. It must return promptly; see [`open_ending`].
+pub type EndHandler = Arc<dyn Fn(RequestCause) + Send + Sync>;
 
 /// Asked whether a request may go out, just before its first byte; see
 /// [`Connection::submit_gated`].
@@ -431,7 +448,37 @@ pub fn open_with(
     control: &Control,
     notifications: Option<NotificationHandler>,
 ) -> Result<Connection, LinkFailure> {
-    open_delivering(port, expected_id, options, control, notifications, None)
+    open_delivering(
+        port,
+        expected_id,
+        options,
+        control,
+        notifications,
+        None,
+        None,
+    )
+}
+
+/// Like [`open_with`], also telling `on_end` once that the connection ended
+/// of itself (see [`EndHandler`]). `on_end` is installed before any request
+/// can be submitted, so no end can come before it.
+pub fn open_ending(
+    port: u16,
+    expected_id: &str,
+    options: &ConnectionOptions,
+    control: &Control,
+    notifications: Option<NotificationHandler>,
+    on_end: EndHandler,
+) -> Result<Connection, LinkFailure> {
+    open_delivering(
+        port,
+        expected_id,
+        options,
+        control,
+        notifications,
+        None,
+        Some(on_end),
+    )
 }
 
 /// Like [`open_with`], also showing `at_receipt` each notification record as
@@ -463,6 +510,7 @@ pub fn open_observed(
         control,
         Some(notifications),
         Some(at_receipt),
+        None,
     )
 }
 
@@ -473,6 +521,7 @@ fn open_delivering(
     control: &Control,
     notifications: Option<NotificationHandler>,
     at_receipt: Option<ReceiptObserver>,
+    on_end: Option<EndHandler>,
 ) -> Result<Connection, LinkFailure> {
     let budget = Budget::starting_now(options.connect_deadline, Cause::ConnectTimeout);
     let mut link = Link::connect(port, &budget, Phase::Connect, control)?;
@@ -480,8 +529,16 @@ fn open_delivering(
     let firmware = identify(&mut link, expected_id, options, &budget)
         .map_err(|failure| link.failed(failure))?;
     let (sock, reader) = link.into_parts();
-    Connection::start(sock, reader, firmware, options, notifications, at_receipt)
-        .map_err(|_| Failure::cause(Cause::InternalError, Phase::Connect).into())
+    Connection::start(
+        sock,
+        reader,
+        firmware,
+        options,
+        notifications,
+        at_receipt,
+        on_end,
+    )
+    .map_err(|_| Failure::cause(Cause::InternalError, Phase::Connect).into())
 }
 
 /// The opening's reads: the unit must report `online` with identity
@@ -536,6 +593,7 @@ impl Connection {
         options: &ConnectionOptions,
         notifications: Option<NotificationHandler>,
         at_receipt: Option<ReceiptObserver>,
+        on_end: Option<EndHandler>,
     ) -> std::io::Result<Connection> {
         // A failure leaves nothing running: the clones come before any thread
         // starts, and a thread that cannot be started stops those that did.
@@ -564,6 +622,7 @@ impl Connection {
             sent_unregistrations: AtomicU64::new(0),
             sent_gets: AtomicU64::new(0),
             sent_sets: AtomicU64::new(0),
+            on_end: Mutex::new(on_end),
             #[cfg(test)]
             response_gate: Mutex::new(None),
             #[cfg(test)]
@@ -621,7 +680,13 @@ impl Connection {
             let sock = worker_sock;
             let shared = Arc::clone(&shared);
             let options = *options;
-            match spawner.spawn(move || serve(sock, inbox, shared, options)) {
+            match spawner.spawn(move || {
+                serve(sock, inbox, Arc::clone(&shared), options);
+                // Without an end of the connection's own, nothing will be told: the handler goes with the worker.
+                if shared.lock().terminal.is_none() {
+                    drop(lock(&shared.on_end).take());
+                }
+            }) {
                 Ok(thread) => thread,
                 Err(error) => {
                     abandon(delivery_thread.into_iter().chain([reader_thread]).collect());
@@ -967,9 +1032,22 @@ impl Connection {
             // itself. Handed over in the step that takes it, so an end that
             // stops the threads meanwhile finds it queued, and they run it
             // first.
-            self.shared
-                .expiry
-                .hand(take_pending(&mut state).completions(cause));
+            let taken = take_pending(&mut state).completions(cause);
+            state.completing += taken.len();
+            // Each holds the state until it has noted itself, so an end recorded meanwhile is told though the
+            // caller lets the connection go first.
+            self.shared.expiry.hand(
+                taken
+                    .into_iter()
+                    .map(|completion| -> Completion {
+                        let shared = Arc::clone(&self.shared);
+                        Box::new(move || {
+                            completion();
+                            completed(&shared, 1);
+                        })
+                    })
+                    .collect(),
+            );
         };
         #[cfg(test)]
         if let Some(taken) = CLOSE_TAKEN.with(|hook| hook.borrow_mut().take()) {
@@ -1355,8 +1433,10 @@ impl Operation {
                     .partition(|item| item.owner == self.id);
             state.waiting = others;
             state.waiting_bytes = state.waiting.iter().map(|item| item.frame.len()).sum();
+            state.completing += mine.len();
             (mine, *gate)
         };
+        let count = cancelled.len();
         for item in cancelled {
             // Once the end is recorded, the waiting requests end with it.
             let outcome = match ended {
@@ -1370,6 +1450,7 @@ impl Operation {
             };
             deliver(item.done, outcome, ResultAdoption::none());
         }
+        completed(&shared, count);
     }
 }
 
@@ -1893,6 +1974,10 @@ fn read_until_stopped(
         set.as_ref().err().map(std::io::Error::kind),
     );
     if let Err(error) = set {
+        // A socket the close already shut down is no loss, as for a read below.
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
         note_socket_loss(&shared, Side::Reader, LinkLoss::SocketError(error.kind()));
         record(RequestCause::ConnectionLost);
         let _ = events.send(Event::ReadFailed(RequestCause::ConnectionLost));
@@ -2236,7 +2321,7 @@ fn note_end(shared: &Shared, state: &mut State, cause: RequestCause) {
 /// Records `cause` as the end of the connection and takes the waiting
 /// requests in the same step, so that no later cancellation or close changes
 /// how they end.
-fn mark_ended(shared: &Shared, cause: RequestCause) -> Ended {
+fn mark_ended(shared: &Arc<Shared>, cause: RequestCause) -> Ended {
     // The first recorded end is the connection's cause: a later failure the
     // worker meets (or reports) does not replace it.
     let mut link_end = shared.link_end();
@@ -2244,7 +2329,9 @@ fn mark_ended(shared: &Shared, cause: RequestCause) -> Ended {
     let mut state = shared.lock();
     note_end(shared, &mut state, cause);
     state.terminal.get_or_insert(cause);
-    let taken = take_pending(&mut state);
+    let taken = take_pending(&mut state).completions(cause);
+    // The worker's own completion counts too: what it is delivering now, and what it took, until `finish` returns.
+    state.completing += taken.len() + 1;
     drop(state);
     drop(link_end);
     shared.advance.notify_all();
@@ -2253,13 +2340,17 @@ fn mark_ended(shared: &Shared, cause: RequestCause) -> Ended {
     // No hold follows the end: the expiry threads end once nothing is
     // queued, without waiting for the completions the end still runs.
     shared.expiry.stop();
-    Ended { taken, cause }
+    Ended {
+        taken,
+        shared: Arc::clone(shared),
+    }
 }
 
-/// What an end took, and the connection's cause it completes them with.
+/// What an end took, completed with the connection's cause.
 struct Ended {
-    taken: Taken,
-    cause: RequestCause,
+    taken: Vec<Completion>,
+    /// To note the completions run, and tell the end handler once none is left.
+    shared: Arc<Shared>,
 }
 
 /// What an end or a close takes from the state: waiting requests, pending
@@ -2286,13 +2377,6 @@ fn take_pending(state: &mut State) -> Taken {
 }
 
 impl Taken {
-    /// Completes everything taken without sending anything, here.
-    fn complete(self, cause: RequestCause) {
-        for completion in self.completions(cause) {
-            completion();
-        }
-    }
-
     /// One completion per callback taken: requests unsent with `cause`,
     /// lifecycle calls as not connected.
     fn completions(self, cause: RequestCause) -> Vec<Completion> {
@@ -2330,7 +2414,33 @@ impl Taken {
 /// Closes the socket and completes what the end took with its cause.
 fn finish(sock: &mut TcpStream, ended: Ended) {
     let _ = sock.shutdown(Shutdown::Both);
-    ended.taken.complete(ended.cause);
+    let count = ended.taken.len();
+    for completion in ended.taken {
+        completion();
+    }
+    // The worker's own count, held since the end was recorded, goes last.
+    completed(&ended.shared, count + 1);
+}
+
+/// Notes `count` completions of taken waiting work as run. Once none is left
+/// after the connection's own end, tells the end handler that end, once, and
+/// lets it go.
+fn completed(shared: &Shared, count: usize) {
+    let tell = {
+        let mut state = shared.lock();
+        state.completing -= count;
+        // The handler is taken only for an end of the connection's own, so a completion before one leaves it in place.
+        match state.terminal {
+            Some(cause) if state.completing == 0 => {
+                lock(&shared.on_end).take().map(|on_end| (on_end, cause))
+            }
+            _ => None,
+        }
+    };
+    if let Some((on_end, cause)) = tell {
+        // A handler that panics takes nothing else down with it.
+        let _ = panic::catch_unwind(AssertUnwindSafe(move || on_end(cause)));
+    }
 }
 
 /// The outcomes a lifecycle job settled, to deliver once the end (if any) is
