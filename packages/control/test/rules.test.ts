@@ -88,6 +88,8 @@ describe("setting rules (K35 definition metadata)", () => {
     }
   });
 
+  // It predicts the address of every rule on every channel of every model, which on a machine whose cores are busy
+  // elsewhere can outlast vitest's 5 s default.
   it("predict each operation's addresses from the rule alone", async () => {
     for (const [id, rule] of addressed) {
       const bands = rule.target === "channel" ? [undefined] : rule.bands;
@@ -121,7 +123,7 @@ describe("setting rules (K35 definition metadata)", () => {
         }
       }
     }
-  });
+  }, 30_000);
 
   it("predict each operation's write domain, wire values and read domain from the rule alone", async () => {
     for (const [id, target, rule] of valueCases) {

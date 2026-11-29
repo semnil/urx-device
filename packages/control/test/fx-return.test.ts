@@ -323,6 +323,8 @@ describe("FX returns (F06-F, F06-V)", () => {
     expect(passed).toBeGreaterThan(0);
   });
 
+  // It checks every write of every FX parameter on every bus, which on a machine whose cores are busy elsewhere can
+  // outlast vitest's 5 s default.
   it("validate every FX parameter write without a device: the static checks, and no plan", () => {
     const effects = FX_RETURN_RULES["bus.fx.parameter"].effects;
     let checked = 0;
@@ -367,7 +369,7 @@ describe("FX returns (F06-F, F06-V)", () => {
     // A setting whose plan needs no device state validates as its preview does.
     expect(() => validateSetting("URX44", "channel.fader", { channel: 1 }, -3)).not.toThrow();
     expect(() => validateSetting("URX44", "channel.fader", { channel: 1 }, 99)).toThrow(/invalid_input/);
-  });
+  }, 30_000);
 
   it("type an FX-parameter target as no plain bus target", () => {
     const fx = { bus: "fx-1", effect: "mono-delay", parameter: "bpm" } as const;

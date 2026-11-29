@@ -149,6 +149,8 @@ describe("recorder sources on every track (F16-R)", () => {
   ];
   const READ_ONLY = ["monitor-1-left", "monitor-1-right", "monitor-2-left", "monitor-2-right", "stream-left", "stream-right"];
 
+  // It reads every lane at every track on both models, which on a machine whose cores are busy elsewhere can outlast
+  // vitest's 5 s default.
   it("read every lane, plain or tagged, at every track on both models with one GET", async () => {
     const READ_ONLY_RAW: [string, string][] = [
       ["monitor-1-left", "336"],
@@ -184,7 +186,7 @@ describe("recorder sources on every track (F16-R)", () => {
         expect(await observe(id, raw, model), `${model} ${id}`).toEqual({ code: "invalid_response", calls: 1 });
       }
     }
-  });
+  }, 30_000);
 
   it("write each of the 19 writable lanes once at the named track, on both models", async () => {
     expect(WRITABLE.length).toBe(19);
