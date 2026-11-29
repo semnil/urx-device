@@ -37,7 +37,8 @@ describe("the addresses a write sends to (writeAddressesOf)", () => {
     expect(operations.writeAddressesOf).toBe(writeAddressesOf);
   });
 
-  it("refuse every target its write refuses, and name the address every other write sends to, at every target of every writable setting on every model", async () => {
+  // Every target of every setting on every model, each written through the fake transport: about 3 seconds here, more on a loaded machine.
+  it("refuse every target its write refuses, and name the address every other write sends to, at every target of every writable setting on every model", { timeout: 30_000 }, async () => {
     // A value no codec takes: a write refuses it as invalid_input, after refusing a target its write does not bind as unsupported.
     const probe = Symbol("probe");
     let refused = 0;
