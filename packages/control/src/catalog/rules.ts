@@ -12,7 +12,7 @@ import type { ChannelKind } from "./channels.js";
 export type WriteGate = boolean | readonly string[];
 
 /** A public unit; null for unitless numbers. */
-export type ValueUnit = "dB" | "ms" | "s" | "min" | "Hz" | "%" | "bpm" | "ratio" | "tracks" | null;
+export type ValueUnit = "dB" | "ms" | "s" | "min" | "Hz" | "%" | "bpm" | "ratio" | "tracks" | "semitone" | "cent" | "midi-note" | null;
 
 /** A named value outside the finite range, with its exact raw value. */
 export interface Sentinel {
