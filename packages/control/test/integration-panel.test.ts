@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { STEREO_CHANNELS } from "../src/catalog/channels.js";
 import { KNOB_RULES } from "../src/catalog/integration-panel.js";
+import { MODELS } from "../src/catalog/models.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import { dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, writeSetting, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
@@ -190,6 +192,100 @@ describe("integration and SEND display target (F12-I, F13-S)", () => {
       const transport = new FakeTransport().script("getNumeric", read(raw));
       expect((await failed(readAny(new OperationContext(transport, "URX44"), "panel.sends-target", {})))?.code, raw).toBe("invalid_response");
     }
+  });
+});
+
+describe("LCD stereo selection (F13-L)", () => {
+  /** Each model's eight block-1 values: 256 + 2p left, 257 + 2p right, p the fixed stereo position. */
+  const mapped = (model: (typeof MODELS)[number]) =>
+    STEREO_CHANNELS[model].flatMap((channel, p) => [
+      [`${256 + 2 * p}`, `channel-${channel}-left`],
+      [`${257 + 2 * p}`, `channel-${channel}-right`],
+    ]);
+
+  it("read each model's block-1 values as its fixed stereo channels and sides, and every other value in the domain as unmapped", async () => {
+    expect(mapped("URX22").map(([, token]) => token)).toEqual([
+      "channel-3-left", "channel-3-right", "channel-5-left", "channel-5-right",
+      "channel-7-left", "channel-7-right", "channel-9-left", "channel-9-right",
+    ]);
+    expect(mapped("URX44V").map(([raw, token]) => `${raw} ${token}`).slice(0, 2)).toEqual(["256 channel-5-left", "257 channel-5-right"]);
+    for (const model of MODELS) {
+      const cases = [...mapped(model), ...["0", "1", "3", "255", "264", "265", "512", "768", "1024", "1280", "1282", "65535"].map((raw) => [raw, "unmapped"])];
+      for (const [raw, token] of cases) {
+        const transport = new FakeTransport().script("getNumeric", read(raw as string));
+        expect((await readAny(new OperationContext(transport, model), "panel.stereo-selection", {})).value, `${model} ${raw}`).toBe(token);
+        expect(transport.calls.map(({ method, address }) => ({ method, address }))).toEqual([{ method: "getNumeric", address: at(762, 0) }]);
+      }
+      // Outside the packed domain: no signed reinterpretation or bit masking, no unmapped. (A fractional or
+      // malformed device value never reaches here: the transport refuses it as an invalid response.)
+      for (const raw of ["65536", "65792", "4294967295", "9223372036854775807", "-1", "-256", "-65280", "-9223372036854775808"]) {
+        const transport = new FakeTransport().script("getNumeric", read(raw));
+        expect((await failed(readAny(new OperationContext(transport, model), "panel.stereo-selection", {})))?.code, `${model} ${raw}`).toBe("invalid_response");
+      }
+    }
+  });
+
+  it("write a fixed stereo channel and side once at 762 with no read first, on every model", async () => {
+    for (const model of MODELS) {
+      for (const [raw, token] of mapped(model)) {
+        const transport = new FakeTransport().script("setNumeric", accepted);
+        const result = await writeAny(new OperationContext(transport, model), "panel.stereo-selection", {}, token);
+        expect([result.requested, result.planned], `${model} ${token}`).toEqual([token, token]);
+        expect(transport.calls.map(({ method, address, value }) => ({ method, address, value })), `${model} ${token}`).toEqual([
+          { method: "setNumeric", address: at(762, 0), value: raw },
+        ]);
+        expect(previewSetting(model, "panel.stereo-selection", {}, token as never).planned).toBe(token);
+        const dry = new FakeTransport();
+        expect((await dryRunSetting(new OperationContext(dry, model), "panel.stereo-selection", {}, token as never)).planned).toBe(token);
+        expect(dry.calls).toEqual([]);
+      }
+    }
+    // Position, not the channel number, decides the value: CH 5/6 is position 1 on URX22 and 0 on URX44/URX44V.
+    for (const [model, raw] of [["URX22", "259"], ["URX44", "257"], ["URX44V", "257"]] as const) {
+      const transport = new FakeTransport().script("setNumeric", accepted);
+      await writeAny(new OperationContext(transport, model), "panel.stereo-selection", {}, "channel-5-right");
+      expect(transport.calls.map((call) => call.value), model).toEqual([raw]);
+    }
+  });
+
+  it("refuse a mono channel as unsupported, and anything else that is no fixed stereo channel and side as invalid, before any request", async () => {
+    const cases: [(typeof MODELS)[number], unknown, string][] = [
+      ["URX22", "channel-1-left", "unsupported_operation"],
+      ["URX22", "channel-2-right", "unsupported_operation"],
+      ["URX44", "channel-3-left", "unsupported_operation"],
+      ["URX44V", "channel-4-right", "unsupported_operation"],
+      // A second member of a fixed stereo channel, or a channel number the model lacks.
+      ["URX22", "channel-4-left", "invalid_input"],
+      ["URX22", "channel-10-right", "invalid_input"],
+      ["URX22", "channel-11-left", "invalid_input"],
+      ["URX44", "channel-6-left", "invalid_input"],
+      ["URX44V", "channel-12-right", "invalid_input"],
+      ["URX44V", "channel-13-left", "invalid_input"],
+      ["URX44V", "channel-0-left", "invalid_input"],
+      // The read-only value, and malformed tokens.
+      ["URX44", "unmapped", "invalid_input"],
+      ["URX44", "channel-5-center", "invalid_input"],
+      ["URX44", "channel-05-left", "invalid_input"],
+      ["URX44", "channel-5-Left", "invalid_input"],
+      ["URX44", "channel-5/6-left", "invalid_input"],
+      ["URX44", "5", "invalid_input"],
+      ["URX44", 256, "invalid_input"],
+      ["URX44", { channel: 5, side: "left" }, "invalid_input"],
+    ];
+    for (const [model, value, code] of cases) {
+      const transport = new FakeTransport();
+      const label = `${model} ${JSON.stringify(value)}`;
+      expect((await failed(writeAny(new OperationContext(transport, model), "panel.stereo-selection", {}, value)))?.code, label).toBe(code);
+      expect(() => previewSetting(model, "panel.stereo-selection", {}, value as never), label).toThrow(new RegExp(code));
+      expect(transport.calls, label).toEqual([]);
+    }
+    // The setting has no target: a target key is invalid for the read and the write alike.
+    const none = new FakeTransport();
+    expect((await failed(readAny(new OperationContext(none, "URX44"), "panel.stereo-selection", { channel: 5 })))?.code).toBe("invalid_input");
+    expect((await failed(writeAny(new OperationContext(none, "URX44"), "panel.stereo-selection", { channel: 5, side: "left" }, "channel-5-left")))?.code).toBe(
+      "invalid_input",
+    );
+    expect(none.calls).toEqual([]);
   });
 });
 
