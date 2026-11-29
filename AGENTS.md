@@ -19,6 +19,7 @@ pnpm version:check   # generated versions match the root package.json version
 pnpm typecheck       # source config (no Node or DOM types) and test config
 pnpm build           # tsc emit of packages/control into dist/
 pnpm test            # vitest: packages/*/{src,test}/**/*.test.ts and scripts/**/*.test.mjs
+pnpm test:coverage   # the same tests with v8 coverage of packages/*/src into coverage/
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
@@ -65,6 +66,7 @@ Observing the protocol from outside — sending a request and recording what com
 
 - The `main` ruleset requires the contexts listed in `.github/required-checks.json`. A workflow change keeps every pull-request workflow triggering unfiltered, keeps each gate an `if: always()` job that reads `needs.*.result`, and updates that file and the ruleset together
 - Every job, and every step that fetches from outside GitHub, carries a `timeout-minutes`; third-party actions are pinned to a 40-character SHA with a version comment; nothing in CI writes to a pull request's branch
+- CI's `typescript` job runs `pnpm test:coverage` and uploads `coverage/lcov.info` to Codecov with the tokenless OIDC upload; a failed upload fails the job on a pull request only. The Rust crate is not measured, and `codecov/project` is not one of the required checks
 - A Dependabot pull request in which every updated dependency is a patch or a minor update, a minor update of a cargo crate below 1.0 excepted, merges on its own once the required checks pass; a major update, and any pull request that is not one verified Dependabot commit at the head, stays open for a person. `.github/workflows/dependabot-auto-merge.yml` decides it in the job that reports `auto-merge`, a required context, and its header says why each condition is there; `pnpm test dependabot-auto-merge` runs that decision against each kind of update. The merge is attributed to `GITHUB_TOKEN`, so `ci.yml` does not run on its merge commit, and the branch it leaves behind is deleted by hand
 
 ## Conventions
