@@ -1,5 +1,8 @@
 # urx-device
 
+[![CI](https://github.com/semnil/urx-device/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/semnil/urx-device/actions/workflows/ci.yml)
+[![テストのカバレッジ](https://codecov.io/gh/semnil/urx-device/branch/main/graph/badge.svg)](https://codecov.io/gh/semnil/urx-device)
+
 [English](README.md)
 
 YAMAHA URX22・URX44・URX44V の機器の定義・意味のある操作・Device Center との通信を共通にしたもの。ルーターの GUI と `urx` コマンドが、このリポジトリを `vendor/urx-device` に固定した Git サブモジュール (別のリポジトリの特定のコミットを取り込む仕組み) として使う。
