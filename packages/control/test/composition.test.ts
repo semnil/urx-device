@@ -12,6 +12,7 @@ import { EXCLUDED, PHASES } from "../src/composition/coverage.js";
 import { PendingEffects } from "../src/composition/effects.js";
 import { PLAN_ITEM_LIMIT, planCurrent } from "../src/composition/plan.js";
 import { targetsOf } from "../src/composition/targets.js";
+import * as operations from "../src/operations/index.js";
 import { ConsoleLockGuard } from "../src/operations/console-lock.js";
 import { OperationContext } from "../src/operations/context.js";
 import { OperationFailureError, operationFailureOf } from "../src/operations/failure.js";
@@ -99,6 +100,14 @@ function synthesize(model: Model, overrides: Record<string, number | string> = {
 }
 
 const key = (setting: string, target: object) => `${setting} ${JSON.stringify(target)}`;
+
+describe("the target enumeration (K36)", () => {
+  it("is public from ./operations, every target in canonical order, the channels by C12 number", () => {
+    expect(operations.targetsOf).toBe(targetsOf);
+    expect(operations.targetsOf(settingDefinitions["channel.fader"].rule, "URX22")).toEqual([1, 2, 3, 5, 7, 9].map((channel) => ({ channel })));
+    expect(operations.targetsOf(settingDefinitions["channel.insert-fx.parameter"].rule, "URX44")).toEqual([]);
+  });
+});
 
 describe("CURRENT composition (K36, F18)", () => {
   it("plan every included setting and target once, in phase order, with known omissions", () => {
