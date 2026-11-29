@@ -41,7 +41,9 @@ jobs:
           name: coverage-typescript
           path: coverage/lcov.info
           if-no-files-found: error
-          retention-days: 1
+          # GitHub re-runs a failed job up to 30 days after the run, and a re-run of the
+          # `coverage` job alone takes this report from the run, not a new one.
+          retention-days: 30
 
   rust:
     # The transport targets the two supported desktop OSes (K16).
