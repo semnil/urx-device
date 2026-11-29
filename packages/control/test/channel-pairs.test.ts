@@ -39,29 +39,40 @@ describe("mono pairs (F03-J)", () => {
     ]);
   });
 
-  it("refuse secondaries, fixed stereo, sides and the unresolved link write before traffic", async () => {
+  it("write the link once at the primary, on and off, with no read and no write at the partner", async () => {
+    for (const [model, primary, value, raw] of [
+      ["URX22", 1, true, "1"],
+      ["URX44", 3, false, "0"],
+      ["URX44V", 1, true, "1"],
+      ["URX44V", 3, false, "0"],
+    ] as const) {
+      const transport = new FakeTransport().script("setNumeric", accepted);
+      const c = new OperationContext(transport, model);
+      expect((await writeSetting(c, "channel.stereo-link", { channel: primary }, value)).planned, model).toBe(value);
+      expect(transport.calls, `${model} CH${primary}`).toEqual([
+        { method: "setNumeric", address: { paramId: 23, x: "0", y: `${primary - 1}` }, value: raw, ticket: "t0" },
+      ]);
+    }
+    expect(previewSetting("URX44", "channel.stereo-link", { channel: 3 }, true).planned).toBe(true);
+  });
+
+  it("refuse secondaries, fixed stereo and sides before traffic", async () => {
     const transport = new FakeTransport();
     const c = new OperationContext(transport, "URX44");
     for (const [id, target, code] of [
       ["channel.pan-mode", { channel: 2 }, "invalid_input"],
       ["channel.pan-mode", { channel: 4 }, "invalid_input"],
       ["channel.pan-mode", { channel: 5 }, "unsupported_operation"],
+      ["channel.stereo-link", { channel: 2 }, "invalid_input"],
+      ["channel.stereo-link", { channel: 4 }, "invalid_input"],
       ["channel.stereo-link", { channel: 7 }, "unsupported_operation"],
       ["channel.stereo-link", { channel: 1, side: "left" }, "invalid_input"],
     ] as const) {
       expect((await failureOf(readSetting(c, id, target as never)))?.code, JSON.stringify(target)).toBe(code);
+      if (id === "channel.stereo-link")
+        expect((await failureOf(writeSetting(c, id, target as never, true)))?.code, `write ${JSON.stringify(target)}`).toBe(code);
     }
-    // Read-only until its write sequence is evidenced: a known setting without a
-    // write (after its target check), and not writable at the type level either.
-    expect((await failureOf(writeSetting(c, "channel.stereo-link" as never, { channel: 1 } as never, true as never)))?.code).toBe(
-      "unsupported_operation",
-    );
-    expect(() => previewSetting("URX44", "channel.stereo-link" as never, { channel: 1 } as never, true as never)).toThrow(/unsupported_operation/);
-    expect((await failureOf(writeSetting(c, "channel.stereo-link" as never, { channel: 1, side: "left" } as never, true as never)))?.code).toBe(
-      "invalid_input",
-    );
-    // @ts-expect-error the link is not a writable setting
-    void (() => writeSetting(c, "channel.stereo-link", { channel: 1 }, true));
+    expect((await failureOf(writeSetting(c, "channel.stereo-link", { channel: 1 }, 1 as never)))?.code).toBe("invalid_input");
     expect((await failureOf(writeSetting(c, "channel.pan-mode", { channel: 1 }, "bal" as never)))?.code).toBe(
       "invalid_input",
     );

@@ -51,8 +51,7 @@ export const settingDefinitions = frozen({
   "channel.pan": { readable: true, writable: true, rule: BASIC_RULES["channel.pan"] },
   "channel.polarity": { readable: true, writable: true, rule: BASIC_RULES["channel.polarity"] },
   "channel.source": { readable: true, writable: true, rule: BASIC_RULES["channel.source"] },
-  // Its write sequence needs evidence first (F03-J); readable until then.
-  "channel.stereo-link": { readable: true, writable: false, rule: BASIC_RULES["channel.stereo-link"] },
+  "channel.stereo-link": { readable: true, writable: true, rule: BASIC_RULES["channel.stereo-link"] },
   "channel.pan-mode": { readable: true, writable: true, rule: BASIC_RULES["channel.pan-mode"] },
   "channel.name": { readable: true, writable: true, rule: BASIC_RULES["channel.name"] },
   "channel.color": { readable: true, writable: true, rule: BASIC_RULES["channel.color"] },

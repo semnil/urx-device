@@ -240,7 +240,6 @@ describe("every read-only setting exposes no write path", () => {
   it("has no plan, write, validation or dry run where the setting has no write on any target", () => {
     for (const id of [
       "input.clip-safe-active",
-      "channel.stereo-link",
       "device.console-lock",
       "knob.bank",
       "integration.active",
