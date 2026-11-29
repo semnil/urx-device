@@ -65,6 +65,9 @@ function writeValueOf(decoded: unknown): unknown {
 /** The Flex12GEQ bank settings, applied only where the file's EQ Type is Flex12GEQ (F18-G-A). */
 const GEQ_BANK: ReadonlySet<SettingId> = new Set<SettingId>(["bus.geq.on", "bus.geq.link", "bus.geq.limit", "bus.geq.gain"]);
 
+/** The Insert-FX On switches, sent only for a holder whose file selector selects an effect (F18-X-A). */
+const INSERT_ON: ReadonlySet<SettingId> = new Set<SettingId>(["channel.insert-fx.on", "bus.insert-fx.on"]);
+
 /** Settings whose plan needs a live prerequisite read (F07-G, F06-F): planned at execution, checked statically here. */
 const LIVE: ReadonlySet<SettingId> = new Set<SettingId>(["bus.geq.on", "bus.geq.link", "bus.geq.limit", "bus.geq.gain", "bus.fx.parameter"]);
 
@@ -123,6 +126,10 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
         // An unselected GEQ bank is not part of the required file values (F18-G-A): one reason, not writable first.
         if (GEQ_BANK.has(setting) && !geqSelected.has((target as { bus: string }).bus)) {
           omit(setting, target, geqWritable(setting, target) ? "inactive_bank" : "not_writable");
+          continue;
+        }
+        // A holder whose file selector is none takes no On/Off: its stored switch is neither required nor sent (F18-X-A).
+        if (INSERT_ON.has(setting) && value(setting === "channel.insert-fx.on" ? "channel.insert-fx.type" : "bus.insert-fx.type", target) === "none") {
           continue;
         }
         const requested = value(setting, target);

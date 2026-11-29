@@ -1627,6 +1627,63 @@ describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
     expect([...params(empty), ...params(empty, "bus.insert-fx.parameter")]).toEqual([]);
   });
 
+  it("send each holder's stored On/Off once, after the engines, only where its file selector selects an effect", async () => {
+    const holders = (model: Model) => [
+      ...MONO_CHANNELS[model].map((channel) => ({ setting: "channel.insert-fx.on", target: { channel }, selector: `135:${channel - 1}`, on: `134:${channel - 1}` })),
+      { setting: "bus.insert-fx.on", target: { bus: "stereo" }, selector: "578:0", on: "577:0" },
+      { setting: "bus.insert-fx.on", target: { bus: "mix-1" }, selector: "671:0", on: "670:0" },
+      { setting: "bus.insert-fx.on", target: { bus: "mix-2" }, selector: "671:2", on: "670:2" },
+    ];
+    const onRows = (plan: ReturnType<typeof planCurrent>) =>
+      plan.steps.filter((s) => s.setting.endsWith(".insert-fx.on")).map((s) => `${JSON.stringify(s.target)} ${s.requested}`);
+    for (const model of models) {
+      for (const none of holders(model)) {
+        for (const stored of [0, 1]) {
+          // One holder on none, its switch stored On or Off or missing; every other holder keeps its effect and its switch On.
+          const others = holders(model).filter((h) => h.selector !== none.selector);
+          const overrides = Object.fromEntries([[none.selector, NONE], [none.on, stored], ...others.map((h) => [h.on, 1])]);
+          for (const file of [synthesize(model, overrides), synthesize(model, { ...overrides, [none.on]: undefined as never })]) {
+            const plan = planCurrent(file, model);
+            expect(onRows(plan), `${model} ${JSON.stringify(none.target)} ${stored}`).toEqual(others.map((h) => `${JSON.stringify(h.target)} true`));
+            // Each On after every engine value.
+            const lastParameter = plan.steps.map((s) => s.setting).lastIndexOf("bus.insert-fx.parameter");
+            const firstOn = plan.steps.findIndex((s) => s.setting.endsWith(".insert-fx.on"));
+            expect(firstOn, model).toBeGreaterThan(Math.max(lastParameter, plan.steps.map((s) => s.setting).lastIndexOf("channel.insert-fx.parameter")));
+          }
+        }
+      }
+      // Every holder on none: no On/Off is planned, sent or previewed.
+      const all = Object.fromEntries(holders(model).flatMap((h) => [[h.selector, NONE], [h.on, 1]]));
+      const plan = planCurrent(synthesize(model, all), model);
+      expect(onRows(plan), model).toEqual([]);
+      class Unit extends FakeTransport {
+        override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
+          const value = ({ 895: "0", 766: "48000", 679: "0", 683: "768" } as Record<number, string>)[address.paramId] ?? "0";
+          this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
+          return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
+        }
+        override setNumeric(address: { paramId: number; x: string; y: string }, value: string, request: Parameters<FakeTransport["setNumeric"]>[2]): Promise<unknown> {
+          this.calls.push({ method: "setNumeric", address: address as never, value: value as never, ticket: request.requestTicket });
+          return Promise.resolve({ kind: "success", value: null, evidence: { state: "accepted" } });
+        }
+      }
+      for (const dryRun of [false, true]) {
+        const unit = new Unit();
+        const context = new OperationContext(unit, model);
+        const guard = await ConsoleLockGuard.open(context);
+        // Phase 6 alone: every selector, then (with no holder) nothing else.
+        const phase6 = { ...plan, steps: plan.steps.filter((s) => s.phase === 6), omissions: [] };
+        expect(phase6.steps.every((s) => s.setting.endsWith(".insert-fx.type")), model).toBe(true);
+        const result = await applyCurrent(context, phase6, { guard, dryRun });
+        await guard.release();
+        expect(result.error, `${model} dry ${dryRun}`).toBeNull();
+        expect(unit.calls.filter((c) => c.method === "setNumeric").length, `${model} dry ${dryRun}`).toBe(dryRun ? 0 : phase6.steps.length);
+        expect(result.steps.filter((s) => s.setting.endsWith(".insert-fx.on")), `${model} dry ${dryRun}`).toEqual([]);
+        expect(unit.calls.filter((c) => c.method === "setNumeric" && [134, 577, 670].includes(c.address.paramId)), `${model} dry ${dryRun}`).toEqual([]);
+      }
+    }
+  });
+
   it("refuse a file whose selected layouts conflict on one engine, or whose selected layout has a missing or invalid value", () => {
     const refusal = (model: Model, overrides: Record<string, number | string>) => {
       try {
