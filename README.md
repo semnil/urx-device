@@ -7,8 +7,6 @@
 
 Shared device definitions, semantic operations and Device Center transport for the YAMAHA URX22, URX44 and URX44V. The router GUI and the `urx` command line tool consume this repository as a pinned Git submodule at `vendor/urx-device`.
 
-**Status:** initial development toward `0.1.0`. The packages below have no device behavior yet.
-
 ## Layout
 
 | Path | Contents |
