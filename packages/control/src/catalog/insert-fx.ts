@@ -13,6 +13,8 @@
 // both. Holders of one engine are compatible when their layouts are equal:
 // the four Guitar variants each have their own, the H and S Companders
 // share one, and an output Compander and the Multi-band compressor conflict.
+// A Compander-H and a Compander-S on the input engine together shared it on
+// URX44V, and left both channels silent after the insert on URX22.
 
 import { byToken, frozen } from "./frozen.js";
 import { BUS_TOKENS } from "./buses.js";
