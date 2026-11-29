@@ -1,5 +1,6 @@
 // The operation context (K2, K3, K34): one verified connection and its model,
-// the injected transport, and the owner's cancellation and stopping cause.
+// the injected transport, the owner's cancellation and the guards' latched
+// stops, and the first stopping cause.
 // Requests go through it so every record is validated before adoption.
 
 import type { I64Text } from "../catalog/i64.js";
@@ -53,13 +54,34 @@ export interface WriteGuard {
   readonly stop: OperationCause | undefined;
 }
 
+let moments = 0;
+
+/**
+ * The next point in the order operations meet what they report (E3): each
+ * call, anywhere in the process, gives a larger number than every call
+ * before it.
+ */
+export function nextMoment(): number {
+  moments += 1;
+  return moments;
+}
+
+/** A stop of an operation, in the order its stops came (`OperationContext.stops`). */
+export interface ContextStop {
+  readonly cause: OperationCause;
+  /** Whether it is the owner's cancellation (`cancel`), not a guard's latched stop (`latch`). */
+  readonly owner: boolean;
+  /** When it came (`nextMoment`). */
+  readonly at: number;
+}
+
 export class OperationContext {
   readonly transport: Transport;
   /** The connected unit's model, as the app verified it. */
   readonly model: string;
   readonly #operation: TransportOperation;
   readonly #clock: () => Date;
-  #stopping: OperationCause | undefined;
+  readonly #stops: ContextStop[] = [];
   readonly #writeGuards = new Set<WriteGuard>();
 
   /** `clock` gives observation times (O5); the system clock by default. */
@@ -84,28 +106,61 @@ export class OperationContext {
   }
 
   /**
-   * Stops the operation for `cause`, recorded before native cancellation so
-   * a cancelled request reports the owner's actual cause (K34). The first
-   * cause stays, and it is the one the transport's operation is given, so a
-   * failure the adapter reports for the cancellation names it too.
+   * The owner's cancellation: stops the operation for `cause`, recorded
+   * before native cancellation so a cancelled request reports the owner's
+   * actual cause (K34). The first cause of any stop stays, and it is the one
+   * the transport's operation is given, so a failure the adapter reports for
+   * the cancellation names it too. Only the owner's first cancellation is
+   * kept among `stops`.
    */
   cancel(cause: OperationCause): void {
-    this.#stopping ??= cause;
-    this.#operation.cancel(this.#stopping);
+    if (!this.cancelled) {
+      this.#stops.push({ cause, owner: true, at: nextMoment() });
+    }
+    this.#operation.cancel(this.stopping as OperationCause);
+  }
+
+  /**
+   * A guard's latched stop (F20-L-A, L5): stops the operation as `cancel`
+   * does, without being the owner's cancellation. A guard latches once.
+   */
+  latch(cause: OperationCause): void {
+    this.#stops.push({ cause, owner: false, at: nextMoment() });
+    this.#operation.cancel(this.stopping as OperationCause);
   }
 
   /**
    * Puts this operation's writes under `guard` (F20-L-A): no setting write
    * is handed to the transport once the guard has latched a stop. The guard
-   * also cancels the operation when it latches, so unsent work stops.
+   * also stops the operation when it latches (`latch`), so unsent work stops.
    */
   guardWrites(guard: WriteGuard): void {
     this.#writeGuards.add(guard);
   }
 
-  /** The owner's stopping cause, once cancelled. */
+  /** The operation's first stopping cause, the owner's or a guard's, once it has stopped. */
   get stopping(): OperationCause | undefined {
-    return this.#stopping;
+    return this.#stops[0]?.cause;
+  }
+
+  /** Whether the owner has cancelled the operation (`cancel`), whatever stopped it first. */
+  get cancelled(): boolean {
+    return this.cancelledAt !== undefined;
+  }
+
+  /** When the owner first cancelled the operation (`nextMoment`), or undefined. */
+  get cancelledAt(): number | undefined {
+    return this.#stops.find((stop) => stop.owner)?.at;
+  }
+
+  /**
+   * The operation's stops in the order they came: the owner's first
+   * cancellation and each guard's latch. An operation that reports causes
+   * after it releases what it holds tells by these which of them came
+   * before the owner's cancellation (E3).
+   */
+  get stops(): readonly ContextStop[] {
+    return [...this.#stops];
   }
 
   /** Releases the transport owner; call once the operation has completed. */
@@ -137,15 +192,15 @@ export class OperationContext {
 
   /**
    * The operation failure a failed record reports: its own cause, or for a
-   * cancellation the owner's stopping cause (`internal_error` without one),
-   * marked `cancelled`.
+   * cancellation the operation's first stopping cause, the owner's or a
+   * guard's (`internal_error` without one), marked `cancelled`.
    */
   failureOf<P>(record: NativeFailure<unknown>, progress: P | null): OperationFailureError<P> {
     const { failure } = record;
     if (failure.kind === "cause") {
       return new OperationFailureError({ code: failure.code, phase: failure.phase, progress });
     }
-    return new OperationFailureError({ code: this.#stopping ?? "internal_error", phase: failure.phase, progress, cancelled: true });
+    return new OperationFailureError({ code: this.stopping ?? "internal_error", phase: failure.phase, progress, cancelled: true });
   }
 
   /**
@@ -157,7 +212,7 @@ export class OperationContext {
     for (const guard of this.#writeGuards) {
       const stop = guard.stop;
       if (stop !== undefined) {
-        throw new OperationFailureError({ code: this.#stopping ?? stop, phase: "admission", progress: null });
+        throw new OperationFailureError({ code: this.stopping ?? stop, phase: "admission", progress: null });
       }
     }
   }

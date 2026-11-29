@@ -266,16 +266,16 @@ describe("Console Lock write guard (F20-L-A)", () => {
   // The stop as it stood when the lock read's failure arrived decides it: an owner's stop that lands after that, before
   // the guard has reported, does not take the failure's place.
   it("decide by the stop as it stood when the lock read's failure arrived", async () => {
-    /** A context whose owner stops it right after the stop is first asked for once armed. */
+    /** A context whose owner stops it right after its stops are first asked for once armed. */
     class StoppedWhenAsked extends OperationContext {
       armed = false;
-      override get stopping() {
-        const stopping = super.stopping;
+      override get stops() {
+        const stops = super.stops;
         if (this.armed) {
           this.armed = false;
           this.cancel("interrupted");
         }
-        return stopping;
+        return stops;
       }
     }
     const late = { kind: "failure", failure: { kind: "cause", code: "response_timeout", phase: "response" }, evidence: { state: "unconfirmed" } };
@@ -291,9 +291,43 @@ describe("Console Lock write guard (F20-L-A)", () => {
     const guard = await ConsoleLockGuard.open(c);
     const failure = await failureOf(guard.begin(c));
     expect([failure?.code, failure?.later, c.stopping]).toEqual(["response_timeout", undefined, "interrupted"]);
+    // The read's failure came before that cancellation.
+    expect(failure?.beforeCancel).toBe(1);
   });
 
   // The registration's cancellation mark survives the guard's own report of it, its release failing or not.
+  it("count a registration's failure as met before the owner cancelled while the guard released itself (E3)", async () => {
+    const opened = async (stop: (context: OperationContext) => void, when: "before" | "releasing") => {
+      const t = new FakeTransport();
+      t.activation = new OperationFailureError({ code: "device_rejected", phase: "response", progress: null });
+      const context = new OperationContext(t, "URX44");
+      if (when === "before") stop(context);
+      else t.onRelease = () => stop(context);
+      return failureOf(ConsoleLockGuard.open(context));
+    };
+    const cancel = (context: OperationContext) => context.cancel("interrupted");
+    const latch = (context: OperationContext) => context.latch("precondition_failed");
+    expect(await opened(cancel, "releasing")).toEqual({ code: "device_rejected", phase: "response", progress: null, beforeCancel: 1 });
+    // The owner's cancellation before the failure: none met before it; a stop that is not the owner's marks nothing.
+    expect((await opened(cancel, "before"))?.beforeCancel).toBe(0);
+    expect((await opened(latch, "releasing"))?.beforeCancel).toBeUndefined();
+    // Nothing cancelled: nothing marked.
+    const t = new FakeTransport();
+    t.activation = new OperationFailureError({ code: "device_rejected", phase: "response", progress: null });
+    expect((await failureOf(ConsoleLockGuard.open(new OperationContext(t, "URX44"))))?.beforeCancel).toBeUndefined();
+    // An owner that cannot be created: none met before a cancellation that came first, nothing marked without one.
+    for (const cancelFirst of [true, false]) {
+      const unowned = new FakeTransport();
+      const context = new OperationContext(unowned, "URX44");
+      unowned.createOperation = () => {
+        throw new Error("adapter failure");
+      };
+      if (cancelFirst) context.cancel("interrupted");
+      const failure = await failureOf(ConsoleLockGuard.open(context));
+      expect([failure?.code, failure?.beforeCancel], `cancelled first: ${cancelFirst}`).toEqual(["internal_error", cancelFirst ? 0 : undefined]);
+    }
+  });
+
   it("keep a cancelled registration's mark in the opening's failure", async () => {
     for (const release of [undefined, new Error("adapter failure")]) {
       for (const [rejection, mark] of [

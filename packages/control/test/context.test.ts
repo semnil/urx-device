@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { OperationContext } from "../src/operations/context.js";
-import { OperationFailureError, operationFailureOf } from "../src/operations/failure.js";
+import { marksOf, OperationFailureError, operationFailureOf } from "../src/operations/failure.js";
 import { FakeTransport } from "./fake-transport.js";
 
 const address = { paramId: 7, x: "0", y: "-1" };
@@ -135,5 +135,36 @@ describe("operation context", () => {
     expect(context.failureOf(rejected, null).failure.code).toBe("device_rejected");
     context.finish();
     expect(transport.finished).toBe(1);
+  });
+
+  // E3: an operation that reports causes once it has released what it holds tells which came before the owner's
+  // cancellation by the stops, in the order they came.
+  it("keep the owner's cancellation apart from a guard's latched stop, in the order they came", () => {
+    const transport = new FakeTransport();
+    const context = new OperationContext(transport, "URX44");
+    expect([context.stopping, context.cancelled, context.stops]).toEqual([undefined, false, []]);
+    context.latch("precondition_failed");
+    expect([context.stopping, context.cancelled]).toEqual(["precondition_failed", false]);
+    context.cancel("interrupted");
+    context.cancel("input_closed");
+    expect([context.stopping, context.cancelled]).toEqual(["precondition_failed", true]);
+    // Only the owner's first cancellation is kept; the transport is given the first cause each time.
+    expect(context.stops).toEqual([
+      { cause: "precondition_failed", owner: false, at: expect.any(Number) },
+      { cause: "interrupted", owner: true, at: expect.any(Number) },
+    ]);
+    const [latched, cancelled] = context.stops;
+    expect((latched?.at ?? 0) < (cancelled?.at ?? 0)).toBe(true);
+    expect(context.cancelledAt).toBe(cancelled?.at);
+    expect(transport.cancelCauses).toEqual(["precondition_failed", "precondition_failed", "precondition_failed"]);
+    const owners = new OperationContext(new FakeTransport(), "URX44");
+    owners.cancel("interrupted");
+    expect([owners.stopping, owners.cancelled, owners.stops]).toEqual(["interrupted", true, [{ cause: "interrupted", owner: true, at: expect.any(Number) }]]);
+  });
+
+  it("keep a failure's marks for an operation that reports it with its own progress", () => {
+    const later = { code: "device_rejected", phase: "response" } as const;
+    expect(marksOf({ code: "device_rejected", phase: "response", progress: null, later, cancelled: true, beforeCancel: 0 })).toEqual({ later, cancelled: true, beforeCancel: 0 });
+    expect(marksOf({ code: "device_rejected", phase: "response", progress: null })).toEqual({});
   });
 });

@@ -62,6 +62,16 @@ export interface ApplyResult {
    * A lock the guard found is the guard's own `stop`.
    */
   readonly later: LaterCause | null;
+  /**
+   * How many of `stop` and `later`, in that order, the import met before its
+   * owner cancelled the context (`OperationContext.cancel`): all of them
+   * where the owner did not. The import can return well after the owner's
+   * cancellation, once it has released its rate observation, so an owner
+   * that records its cancellation when it asks for it reports these first
+   * and the rest after it (E3). A guard's latched stop is not the owner's
+   * cancellation.
+   */
+  readonly beforeCancel: 0 | 1 | 2;
 }
 
 /** The device sample rate (F11-C): 766, x 0, y 0. */
@@ -110,23 +120,24 @@ class RateWatch implements WriteGuard {
     this.#record.condition(cause);
     if (this.#stop === undefined) {
       this.#stop = cause;
-      this.#context.cancel(cause);
+      this.#context.latch(cause);
     }
   }
 }
 
 /** One event on the import's record. */
 type ImportEvent =
-  | { readonly kind: "stop"; readonly code: OperationCause }
+  | { readonly kind: "stop"; readonly code: OperationCause; readonly owner: boolean }
   | { readonly kind: "failure"; readonly code: OperationCause; readonly phase: LaterCause["phase"]; readonly beside: boolean }
   | { readonly kind: "condition"; readonly code: OperationCause }
   | { readonly kind: "settled" };
 
 /**
- * The import's record (E3): each event that stops or settles it — the
- * context's stop (its owner's, or a guard's), a failure (a prerequisite's or
- * a step's), a rate condition, the settling of a success — appended where it
- * happens, so the record holds them in the order the import met them. The
+ * The import's record (E3): each event that stops or settles it — each of
+ * the context's stops (its owner's cancellation, a guard's latch), a failure
+ * (a prerequisite's or a step's), a rate condition, the settling of a
+ * success — appended where it happens, so the record holds them in the order
+ * the import met them. The
  * import's error and the cause beside it are read from the record alone: the
  * error is the first event, unless a success was settled first; the cause
  * beside it is the first prerequisite's own failure or condition after it.
@@ -134,7 +145,8 @@ type ImportEvent =
 class ImportRecord {
   readonly #context: OperationContext;
   readonly #events: ImportEvent[] = [];
-  #stopSeen = false;
+  /** How many of the context's stops are on the record. */
+  #stopsSeen = 0;
 
   constructor(context: OperationContext) {
     this.#context = context;
@@ -168,37 +180,58 @@ class ImportRecord {
 
   /** The first prerequisite's own failure or condition after the event that stopped the import. */
   get later(): LaterCause | null {
-    if (this.#first() === undefined) {
+    const event = this.#later();
+    if (event === undefined) {
       return null;
     }
+    return event.kind === "failure" ? { code: event.code, phase: event.phase } : { code: event.code, phase: "preparation" };
+  }
+
+  /**
+   * How many of the import's stop and its later cause, in that order, the
+   * import met before its owner cancelled the context: all of them where the
+   * owner did not.
+   */
+  get beforeCancel(): 0 | 1 | 2 {
+    const causes = [this.#first(), this.#later()].filter((event) => event !== undefined);
+    const cancelled = this.#events.findIndex((event) => event.kind === "stop" && event.owner);
+    const met = cancelled < 0 ? causes : causes.filter((event) => this.#events.indexOf(event) < cancelled);
+    return met.length as 0 | 1 | 2;
+  }
+
+  #later(): Extract<ImportEvent, { kind: "failure" | "condition" }> | undefined {
+    if (this.#first() === undefined) {
+      return undefined;
+    }
     for (const event of this.#events.slice(1)) {
-      if (event.kind === "failure" && event.beside) {
-        return { code: event.code, phase: event.phase };
-      }
-      if (event.kind === "condition") {
-        return { code: event.code, phase: "preparation" };
+      if ((event.kind === "failure" && event.beside) || event.kind === "condition") {
+        return event;
       }
     }
-    return null;
+    return undefined;
   }
 
   #first(): Exclude<ImportEvent, { kind: "settled" }> | undefined {
-    this.#syncStop();
+    this.#syncStops();
     const first = this.#events[0];
     return first === undefined || first.kind === "settled" ? undefined : first;
   }
 
-  /** The context's stop goes on the record before whatever comes after it is seen. */
-  #syncStop(): void {
-    const stopping = this.#context.stopping;
-    if (stopping !== undefined && !this.#stopSeen) {
-      this.#stopSeen = true;
-      this.#events.push({ kind: "stop", code: stopping });
+  /**
+   * The context's stops — its owner's cancellation and each guard's latch —
+   * go on the record, in the order they came, before whatever comes after
+   * them is seen.
+   */
+  #syncStops(): void {
+    const stops = this.#context.stops;
+    for (const stop of stops.slice(this.#stopsSeen)) {
+      this.#events.push({ kind: "stop", code: stop.cause, owner: stop.owner });
     }
+    this.#stopsSeen = stops.length;
   }
 
   #append(event: ImportEvent): void {
-    this.#syncStop();
+    this.#syncStops();
     this.#events.push(event);
   }
 }
@@ -293,7 +326,7 @@ export async function applyCurrent(
 ): Promise<ApplyResult> {
   const results: StepResult[] = plan.steps.map((step) => ({ ...step, outcome: "not_sent", error: null, unverified: [] }));
   if (context.model !== plan.model) {
-    return { steps: results, error: "invalid_input", stop: "invalid_input", cleanup: null, later: null, reached: 0 };
+    return { steps: results, error: "invalid_input", stop: "invalid_input", cleanup: null, later: null, reached: 0, beforeCancel: context.cancelled ? 0 : 1 };
   }
   let detach: () => void;
   try {
@@ -301,7 +334,11 @@ export async function applyCurrent(
   } catch (error) {
     const failure = operationFailureOf(error);
     const code = failure?.code ?? "internal_error";
-    return { steps: results, error: code, stop: code, cleanup: null, later: failure?.later ?? null, reached: 0 };
+    const later = failure?.later ?? null;
+    // The guard's begin says how many of these it met before the owner's cancellation, where the owner had cancelled
+    // by the time it failed; otherwise both came before any cancellation.
+    const beforeCancel = failure?.beforeCancel ?? (later === null ? 1 : 2);
+    return { steps: results, error: code, stop: code, cleanup: null, later, reached: 0, beforeCancel };
   }
   try {
     return await run(context, plan, results, options.dryRun === true, options.pending ?? new PendingEffects());
@@ -328,7 +365,7 @@ async function run(context: OperationContext, plan: CurrentPlan, results: StepRe
   }
   // E3, in the order the import met them: the first event that stopped it (for a dry run, whose result is
   // settled only now, a stop during the release included), then a release failure.
-  return { steps: results, error: record.error ?? cleanup, stop: record.error, cleanup, later: record.later, reached: progress.reached };
+  return { steps: results, error: record.error ?? cleanup, stop: record.error, cleanup, later: record.later, reached: progress.reached, beforeCancel: record.beforeCancel };
 }
 
 async function runSteps(

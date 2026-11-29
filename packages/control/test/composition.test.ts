@@ -1311,6 +1311,154 @@ describe("CURRENT composition (K36, F18)", () => {
     expect(view(await apply((t) => t.script("getNumeric", read("0"), lost), { release: released }))).toEqual(["connection_lost", "connection_lost", "connection_lost", 0]);
   });
 
+  it("say how many of the import's stop and later cause it met before its owner's cancellation (E3)", async () => {
+    const plan = planCurrent(synthesize("URX22"), "URX22");
+    const head = { ...plan, steps: plan.steps.filter((s) => s.planned !== null).slice(0, 3), omissions: [] };
+    const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
+    const accepted = { kind: "success", value: null, evidence: { state: "accepted" } };
+    const rejected = { kind: "failure", failure: { kind: "cause", code: "device_rejected", phase: "response" }, evidence: { state: "rejected", responseCode: "9" } };
+    const refused = { kind: "failure", failure: { kind: "cause", code: "device_rejected", phase: "response" }, evidence: { state: "rejected", responseCode: "9" } };
+    const cancelled = { kind: "failure", failure: { kind: "cancelled", phase: "response" }, evidence: { state: "unconfirmed" } };
+    const notified = (paramId: number, value: string) => ({ kind: "numeric", address: { paramId, x: "0", y: "0" }, value }) as const;
+    type Build = (t: FakeTransport, owner: { readonly cancel: () => void; readonly before: (record: unknown, first?: () => void) => unknown }) => void;
+    const apply = async (build: Build, options: { readonly model?: Model; readonly cancelFirst?: boolean } = {}) => {
+      const t = new FakeTransport();
+      let context: OperationContext | undefined;
+      const cancel = () => context?.cancel("interrupted");
+      /** A reply that settles with `record` once `first` has run. */
+      const before = (record: unknown, first: () => void = cancel) => ({
+        then(resolve: (value: unknown) => void) {
+          first();
+          resolve(record);
+        },
+      });
+      build(t, { cancel, before });
+      context = new OperationContext(t, options.model ?? "URX22");
+      const guard = await ConsoleLockGuard.open(context);
+      if (options.cancelFirst === true) cancel();
+      try {
+        const result = await applyCurrent(context, head, { guard });
+        return [result.stop, result.later?.code ?? null, result.beforeCancel];
+      } finally {
+        await guard.release().catch(() => undefined);
+      }
+    };
+    const writes = (t: FakeTransport, ...replies: unknown[]) => t.script("setNumeric", ...replies).script("setText", ...replies);
+    const releasing = (t: FakeTransport, then: () => void) => {
+      t.onRelease = () => {
+        t.onRelease = undefined;
+        then();
+      };
+    };
+    // Not cancelled: every cause present, none when nothing stopped the import.
+    expect(await apply((t) => writes(t.script("getNumeric", read("0"), read("48000")), accepted, accepted, accepted))).toEqual([null, null, 0]);
+    expect(await apply((t) => writes(t.script("getNumeric", read("0"), read("48000")), accepted, rejected))).toEqual(["device_rejected", null, 1]);
+    // The owner's cancellation first: the stop is that cancellation.
+    expect(await apply((t, { before }) => t.script("getNumeric", read("0"), before(cancelled)))).toEqual(["interrupted", null, 0]);
+    // The rate read refused, then the owner's cancellation while the rate observation is released.
+    expect(await apply((t, { cancel }) => (t.script("getNumeric", read("0"), refused), releasing(t, cancel)))).toEqual(["device_rejected", null, 1]);
+    // A rate notification other than the file's, then the rate read refused, then the owner's cancellation.
+    expect(
+      await apply((t, { cancel, before }) => (t.script("getNumeric", read("0"), before(refused, () => t.notify(notified(766, "96000")))), releasing(t, cancel))),
+    ).toEqual(["precondition_failed", "device_rejected", 2]);
+    // A step refused, then the owner's cancellation, then a rate notification other than the file's.
+    expect(
+      await apply((t, { cancel }) => {
+        writes(t.script("getNumeric", read("0"), read("48000")), accepted, rejected);
+        releasing(t, () => {
+          cancel();
+          t.notify(notified(766, "96000"));
+        });
+      }),
+    ).toEqual(["device_rejected", "precondition_failed", 1]);
+    // A rate notification other than the file's during a step, then the owner's cancellation, then another one.
+    expect(
+      await apply((t, { cancel, before }) => {
+        writes(t.script("getNumeric", read("0"), read("48000")), before(accepted, () => t.notify(notified(766, "96000"))));
+        releasing(t, () => {
+          cancel();
+          t.notify(notified(766, "44100"));
+        });
+      }),
+    ).toEqual(["precondition_failed", "precondition_failed", 1]);
+    // The Console Lock guard's latch is not the owner's cancellation.
+    expect(
+      await apply((t, { cancel, before }) => {
+        writes(t.script("getNumeric", read("0"), read("48000")), before(accepted, () => t.notify(notified(895, "1"))));
+        releasing(t, cancel);
+      }),
+    ).toEqual(["precondition_failed", null, 1]);
+    // Stopped before its first step: a locked unit, a plan for another model; and the owner's cancellation before it.
+    expect(await apply((t) => t.script("getNumeric", read("1")))).toEqual(["precondition_failed", null, 1]);
+    expect(await apply((t) => t.script("getNumeric", read("0")), { model: "URX44" })).toEqual(["invalid_input", null, 1]);
+    expect(await apply((t) => t.script("getNumeric", read("0")), { model: "URX44", cancelFirst: true })).toEqual(["invalid_input", null, 0]);
+    expect(await apply((t) => t.script("getNumeric", cancelled), { cancelFirst: true })).toEqual(["interrupted", null, 0]);
+  });
+
+  it("count what the guard's lock read met before the owner's cancellation, as it met them (E3)", async () => {
+    const plan = planCurrent(synthesize("URX22"), "URX22");
+    const head = { ...plan, steps: plan.steps.filter((s) => s.planned !== null).slice(0, 3), omissions: [] };
+    const refused = { kind: "failure", failure: { kind: "cause", code: "device_rejected", phase: "response" }, evidence: { state: "rejected", responseCode: "9" } };
+    const lost = { kind: "failure", failure: { kind: "cause", code: "connection_lost", phase: "response" }, evidence: { state: "unconfirmed" } };
+    const cancelled = { kind: "failure", failure: { kind: "cancelled", phase: "response" }, evidence: { state: "unconfirmed" } };
+    const locked = { kind: "numeric", address: { paramId: 895, x: "0", y: "0" }, value: "1" } as const;
+    /** The lock read's reply, `record`, settling once `events` have run in order. */
+    const view = async (record: unknown, events: readonly ("lock" | "cancel")[], wrap?: (guard: ConsoleLockGuard, context: OperationContext) => ConsoleLockGuard) => {
+      const t = new FakeTransport();
+      let context: OperationContext | undefined;
+      t.script("getNumeric", {
+        then(resolve: (value: unknown) => void) {
+          for (const event of events) {
+            if (event === "lock") t.notify(locked);
+            else context?.cancel("interrupted");
+          }
+          resolve(record);
+        },
+      });
+      context = new OperationContext(t, "URX22");
+      const guard = await ConsoleLockGuard.open(context);
+      try {
+        const result = await applyCurrent(context, head, { guard: wrap === undefined ? guard : wrap(guard, context) });
+        return [result.stop, result.later?.code ?? null, result.beforeCancel];
+      } finally {
+        await guard.release().catch(() => undefined);
+      }
+    };
+    // A lock notification, then the owner's cancellation, then the read's refusal or its cancellation.
+    expect(await view(refused, ["lock", "cancel"])).toEqual(["precondition_failed", "device_rejected", 1]);
+    expect(await view(cancelled, ["lock", "cancel"])).toEqual(["precondition_failed", null, 1]);
+    // The owner's cancellation first.
+    expect(await view(refused, ["cancel", "lock"])).toEqual(["interrupted", "device_rejected", 0]);
+    expect(await view(cancelled, ["cancel", "lock"])).toEqual(["interrupted", null, 0]);
+    // No cancellation: both causes.
+    expect(await view(refused, ["lock"])).toEqual(["precondition_failed", "device_rejected", 2]);
+    expect(await view(cancelled, ["lock"])).toEqual(["precondition_failed", null, 1]);
+    // The read lost, then the owner's cancellation before the import takes the guard's failure, whatever its cause.
+    for (const cause of ["interrupted", "connection_lost"] as const) {
+      const late = (guard: ConsoleLockGuard, context: OperationContext) =>
+        ({
+          begin: (c: OperationContext) =>
+            guard.begin(c).catch((error: unknown) => {
+              context.cancel(cause);
+              throw error;
+            }),
+        }) as unknown as ConsoleLockGuard;
+      expect(await view(lost, [], late), cause).toEqual(["connection_lost", null, 1]);
+    }
+    // The owner's cancellation before a guard that refuses the operation before any request.
+    const t = new FakeTransport();
+    const context = new OperationContext(t, "URX22");
+    const released = await ConsoleLockGuard.open(context);
+    await released.release();
+    const other = await ConsoleLockGuard.open(new OperationContext(new FakeTransport(), "URX22"));
+    context.cancel("interrupted");
+    for (const guard of [released, other]) {
+      const result = await applyCurrent(context, head, { guard });
+      expect([result.stop, result.beforeCancel]).toEqual(["internal_error", 0]);
+    }
+    expect(t.calls).toEqual([]);
+  });
+
   it("keep the first failure and every step's result when the rate observation's release fails", async () => {
     const plan = planCurrent(synthesize("URX22"), "URX22");
     const head = { ...plan, steps: plan.steps.filter((s) => s.planned !== null).slice(0, 2), omissions: [] };
