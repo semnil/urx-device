@@ -10,9 +10,11 @@ import { OUTPUT_TOKENS } from "../catalog/output-routing.js";
 import { settingDefinitions, type SettingDefinitionBase, type SettingId } from "../catalog/settings.js";
 import type { Model } from "../catalog/models.js";
 import { urxfValue, type UrxfChunk, type UrxfFile } from "../catalog/urxf.js";
+import { MONO_CHANNELS } from "../catalog/channels.js";
 import { FX_RETURN_RULES } from "../catalog/fx-return.js";
+import { INSERT_FX_PARAMETER_RULES, PITCH_CLASSES } from "../catalog/insert-fx.js";
 import { OUTPUT_EQ_RULES } from "../catalog/output-eq.js";
-import type { FxParameterRule } from "../catalog/rules.js";
+import type { FxParameterRule, InsertEffectRule, ValueRule } from "../catalog/rules.js";
 import { OperationFailureError, operationFailureOf } from "../operations/failure.js";
 import { decodeFileSetting, previewSetting, validateSetting, type ReadArgs, type WriteArgs } from "../operations/registry.js";
 import { codecOf } from "../operations/rules.js";
@@ -107,6 +109,10 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
     for (const setting of settings) {
       if (setting === "bus.fx.parameter") {
         planFxParameters(chunk, model, phase, steps, omit, room);
+        continue;
+      }
+      if (setting === "channel.insert-fx.parameter" || setting === "bus.insert-fx.parameter") {
+        planInsertParameters(chunk, model, setting, phase, steps, omit, room);
         continue;
       }
       const rule = (settingDefinitions as Record<string, SettingDefinitionBase>)[setting]?.rule;
@@ -262,6 +268,93 @@ function planFxParameters(
 
 /** The Delay parameters sent first, in this order (F18-D-A). */
 const DELAY_FIRST = ["sync", "bpm", "note"];
+
+/**
+ * Insert-FX parameters (K36 phase 6, F18-X-A, F18-N-A): each engine a file
+ * selector of the domain includes, once, at the first holder that selects it
+ * in canonical order with that holder's exact type, every catalog value of
+ * the layout decoded and checked even where omitted. Holders of one engine
+ * with different layouts refuse the file. Catalog slot order, except: the
+ * Multi-band compressor sends 1-knob On, then Level, then its manual
+ * parameters, which 1-knob On omits; Pitch Fix sends MIDI Enable, MIDI
+ * Realtime, Key and Scale first, then the twelve notes only with MIDI Enable
+ * Off and Scale Custom (the unit drives them otherwise), then the rest.
+ */
+function planInsertParameters(
+  chunk: UrxfChunk,
+  model: Model,
+  setting: "channel.insert-fx.parameter" | "bus.insert-fx.parameter",
+  phase: number,
+  steps: PlannedStep[],
+  omit: (setting: SettingId, target: object, reason: OmissionReason) => void,
+  room: () => void,
+): void {
+  const rule = INSERT_FX_PARAMETER_RULES[setting];
+  const effects: { readonly [effect: string]: InsertEffectRule | undefined } = rule.effects;
+  const channels = setting === "channel.insert-fx.parameter";
+  const holders: object[] = channels ? MONO_CHANNELS[model].map((channel) => ({ channel })) : ["stereo", "mix-1", "mix-2"].map((bus) => ({ bus }));
+  const type = channels ? "channel.insert-fx.type" : "bus.insert-fx.type";
+  // Each engine the file's selectors include, at its first holder, in canonical holder order.
+  const engines = new Map<number, { holder: object; effect: string; rule: InsertEffectRule }>();
+  for (const holder of holders) {
+    const effect = decodeFileSetting(chunk, model, ...([type, holder] as unknown as ReadArgs)) as string;
+    if (effect === "none") {
+      continue;
+    }
+    const effectRule = (Object.hasOwn(effects, effect) ? effects[effect] : undefined) ?? invalid();
+    const first = engines.get(effectRule.engine);
+    if (first === undefined) {
+      engines.set(effectRule.engine, { holder, effect, rule: effectRule });
+    } else if (first.rule.layout !== effectRule.layout) {
+      // An incompatible layout on one engine is not resolved by any selection (F18-X-A).
+      invalid();
+    }
+  }
+  for (const { holder, effect, rule: effectRule } of engines.values()) {
+    const raw = (slot: number) => {
+      const stored = urxfValue(chunk, effectRule.engine, 0, slot);
+      return typeof stored === "number" ? `${stored}` : invalid();
+    };
+    // Every field, a band parameter once per band, in slot order, each decoded strictly and checked.
+    const fields = Object.entries(effectRule.parameters)
+      .flatMap(([parameter, field]): { parameter: string; band?: string; slot: number; value: ValueRule }[] =>
+        field === undefined
+          ? []
+          : "bands" in field
+            ? rule.bands.flatMap((band) => (field.bands[band] === undefined ? [] : [{ parameter, band, slot: field.bands[band] as number, value: field.value }]))
+            : [{ parameter, slot: field.slot, value: field.value }],
+      )
+      .sort((a, b) => a.slot - b.slot)
+      .map((field) => {
+        const requested = codecOf(field.value).decode(raw(field.slot)) ?? invalid();
+        const target = { ...holder, effect, parameter: field.parameter, ...(field.band === undefined ? {} : { band: field.band }) };
+        validateSetting(model, ...([setting, target, requested] as unknown as WriteArgs));
+        return { ...field, requested, target };
+      });
+    const named = (parameter: string) => fields.find((field) => field.parameter === parameter && field.band === undefined) ?? invalid();
+    let order = fields;
+    let driven = new Set<(typeof fields)[number]>();
+    if (effect === "multi-band-comp") {
+      const leading = [named("one-knob-on"), named("one-knob-level")];
+      const manual = fields.filter((field) => !leading.includes(field));
+      order = [...leading, ...manual];
+      if (named("one-knob-on").requested === true) driven = new Set(manual);
+    } else if (effect === "pitch-fix") {
+      const leading = ["midi-enable", "midi-realtime", "key", "scale"].map(named);
+      const notes = PITCH_CLASSES.map((pitch) => named(`note-${pitch}`));
+      order = [...leading, ...notes, ...fields.filter((field) => !leading.includes(field) && !notes.includes(field))];
+      if (!(named("midi-enable").requested === false && named("scale").requested === "custom")) driven = new Set(notes);
+    }
+    for (const field of order) {
+      if (driven.has(field)) {
+        omit(setting, field.target, "device_controlled");
+        continue;
+      }
+      room();
+      steps.push({ phase, setting, target: field.target, component: null, requested: field.requested, planned: null });
+    }
+  }
+}
 
 /** The entity a step's target names (K36 target order): a jack, a channel, a send route, a bus, an output, a track. */
 /** A step's target kind and its position in the kind's canonical order (K36). */

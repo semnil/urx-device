@@ -91,7 +91,7 @@ export function targetsOf(rule: SettingRule, model: Model): object[] {
       // Resolved from the file's selected effect per FX bus (F06-F, F18-R), not enumerated here.
       return [];
     case "insert-parameter":
-      // CURRENT plans no Insert-FX effect parameter.
+      // Resolved from the file's selected effects per engine (F18-X-A), not enumerated here.
       return [];
   }
 }
