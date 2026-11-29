@@ -8,7 +8,7 @@
 // No polling, unlock, bypass or password access; it reads nothing else.
 
 import { marksOf, OperationFailureError, operationFailureOf, type OperationCause, type OperationFailure } from "./failure.js";
-import type { OperationContext, WriteGuard } from "./context.js";
+import { nextMoment, type ContextStop, type OperationContext, type WriteGuard } from "./context.js";
 import { cleanupFailureOf } from "./lifecycle.js";
 import { readSetting } from "./registry.js";
 import type { ParameterAddress, Transport, TransportNotification, TransportOperation, TransportSubscription } from "./transport.js";
@@ -25,6 +25,8 @@ export class ConsoleLockGuard implements WriteGuard {
   readonly #attached = new Set<OperationContext>();
   #subscription: TransportSubscription | undefined;
   #stop: OperationCause | undefined;
+  /** When the guard latched its stop (`nextMoment`). */
+  #stopAt: number | undefined;
   #released: Promise<void> | undefined;
 
   private constructor(transport: Transport, operation: TransportOperation) {
@@ -57,24 +59,25 @@ export class ConsoleLockGuard implements WriteGuard {
       guard.#subscription = context.transport.prepareSubscription([CONSOLE_LOCK_ADDRESS], operation, (notification) => guard.#deliver(notification));
       await guard.#subscription.activate();
     } catch (error) {
+      // The registration's failure, and the cause its own cleanup settled, are met now; the release can take as
+      // long as it takes, an owner's cancellation meanwhile coming after them.
+      const at = nextMoment();
       // The failed registration is the first failure; a failing release is reported beside it.
-      const cancelledBefore = context.cancelled;
       const cleanup = await guard.release().then(
         () => null,
         (failure: unknown) => operationFailureOf(failure)?.code ?? "internal_error",
       );
       const failure = operationFailureOf(error);
       const unregistration = failure?.later === undefined ? cleanupFailureOf(failure?.progress) : undefined;
-      // An owner's cancellation that came while the guard released itself came after the failure it reports.
-      const beforeCancel = !cancelledBefore && context.cancelled && failure?.cancelled !== true;
-      throw new OperationFailureError({
+      const reported: OperationFailure<{ cleanup: OperationCause }> = {
         code: failure?.code ?? "internal_error",
         phase: failure?.phase ?? "admission",
         progress: cleanup === null ? null : { cleanup },
         ...marksOf(failure),
         ...(unregistration === undefined ? {} : { later: unregistration }),
-        ...(beforeCancel ? { beforeCancel: true as const } : {}),
-      });
+      };
+      // A cancelled registration is the cancellation itself, not a failure met before it.
+      throw ordered(context, reported, failure?.cancelled === true ? [undefined] : [at, at]);
     }
     return guard;
   }
@@ -101,18 +104,19 @@ export class ConsoleLockGuard implements WriteGuard {
       this.#attached.delete(context);
     };
     if (this.#released !== undefined || context.transport !== this.#transport) {
-      throw new OperationFailureError({ code: "internal_error", phase: "preparation", progress: null });
+      throw ordered(context, { code: "internal_error", phase: "preparation", progress: null }, [nextMoment()]);
     }
     context.guardWrites(this);
     this.#attached.add(context);
     // The lock read's failure, kept apart from the guard's stops, with the stop as it stood when the failure
-    // arrived: what happens before the catch below runs is after it.
-    let read: { readonly failure: OperationFailure; readonly stopping: OperationCause | undefined } | undefined;
+    // arrived and when it arrived: what happens before the catch below runs is after it.
+    let read: { readonly failure: OperationFailure; readonly stop: ContextStop | undefined; readonly at: number } | undefined;
     try {
       this.#refuseIfStopped();
       const reading = await readSetting(context, "device.console-lock", {}).catch((error: unknown) => {
         const failure = operationFailureOf(error);
-        read = failure === undefined ? undefined : { failure, stopping: context.stopping };
+        const at = nextMoment();
+        read = failure === undefined ? undefined : { failure, stop: context.stops[0], at };
         throw error;
       });
       if (reading.value) {
@@ -124,16 +128,23 @@ export class ConsoleLockGuard implements WriteGuard {
       // The operation's first stopping cause stays the code, whatever the lock read then returned, and
       // the read's own failure goes beside it.
       const failure = operationFailureOf(error);
-      // A read that failed of its own before any stop is the first failure, whatever stopped the operation after it.
-      const stopping = read !== undefined ? read.stopping : context.stopping;
-      if (stopping !== undefined && failure !== undefined) {
-        const own = read !== undefined && read.failure.cancelled !== true ? read.failure : undefined;
-        if (failure.code !== stopping || own !== undefined) {
-          const later = own === undefined ? {} : { later: { code: own.code, phase: own.phase } };
-          throw new OperationFailureError({ code: stopping, phase: failure.phase, progress: failure.progress, ...later });
-        }
+      if (failure === undefined) {
+        throw error;
       }
-      throw error;
+      // A read that failed of its own before any stop is the first failure, whatever stopped the operation after it.
+      const stop = read !== undefined ? read.stop : context.stops[0];
+      if (stop !== undefined) {
+        // When the stop came; the owner's cancellation is not a cause met before itself.
+        const stopAt = stop.owner ? undefined : stop.at;
+        const own = read !== undefined && read.failure.cancelled !== true ? read : undefined;
+        if (failure.code !== stop.cause || own !== undefined) {
+          const later = own === undefined ? {} : { later: { code: own.failure.code, phase: own.failure.phase } };
+          throw ordered(context, { code: stop.cause, phase: failure.phase, progress: failure.progress, ...later }, [stopAt, own?.at]);
+        }
+        throw ordered(context, failure, [stopAt]);
+      }
+      // Nothing had stopped this context: the read's own failure, or the guard's stop latched before it was attached.
+      throw ordered(context, failure, [read?.at ?? this.#stopAt ?? nextMoment()]);
     }
     return detach;
   }
@@ -188,8 +199,31 @@ export class ConsoleLockGuard implements WriteGuard {
       return;
     }
     this.#stop = cause;
+    this.#stopAt = nextMoment();
     for (const context of this.#attached) {
       context.latch(cause);
     }
   }
+}
+
+/**
+ * `failure` to throw, with how many of its `code` and `later`, met at `ats`
+ * in that order (undefined for one that is the owner's cancellation itself),
+ * came before the owner first cancelled `context`, where the owner has
+ * cancelled it by now (`OperationFailure.beforeCancel`).
+ */
+function ordered(context: OperationContext, failure: OperationFailure, ats: readonly (number | undefined)[]): OperationFailureError {
+  const { beforeCancel: _, ...rest } = failure;
+  const cancelledAt = context.cancelledAt;
+  if (cancelledAt === undefined) {
+    return new OperationFailureError(rest);
+  }
+  let count = 0;
+  for (const at of ats.slice(0, failure.later === undefined ? 1 : 2)) {
+    if (at === undefined || at > cancelledAt) {
+      break;
+    }
+    count += 1;
+  }
+  return new OperationFailureError({ ...rest, beforeCancel: count as 0 | 1 | 2 });
 }

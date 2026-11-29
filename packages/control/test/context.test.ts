@@ -150,18 +150,21 @@ describe("operation context", () => {
     expect([context.stopping, context.cancelled]).toEqual(["precondition_failed", true]);
     // Only the owner's first cancellation is kept; the transport is given the first cause each time.
     expect(context.stops).toEqual([
-      { cause: "precondition_failed", owner: false },
-      { cause: "interrupted", owner: true },
+      { cause: "precondition_failed", owner: false, at: expect.any(Number) },
+      { cause: "interrupted", owner: true, at: expect.any(Number) },
     ]);
+    const [latched, cancelled] = context.stops;
+    expect((latched?.at ?? 0) < (cancelled?.at ?? 0)).toBe(true);
+    expect(context.cancelledAt).toBe(cancelled?.at);
     expect(transport.cancelCauses).toEqual(["precondition_failed", "precondition_failed", "precondition_failed"]);
     const owners = new OperationContext(new FakeTransport(), "URX44");
     owners.cancel("interrupted");
-    expect([owners.stopping, owners.cancelled, owners.stops]).toEqual(["interrupted", true, [{ cause: "interrupted", owner: true }]]);
+    expect([owners.stopping, owners.cancelled, owners.stops]).toEqual(["interrupted", true, [{ cause: "interrupted", owner: true, at: expect.any(Number) }]]);
   });
 
   it("keep a failure's marks for an operation that reports it with its own progress", () => {
     const later = { code: "device_rejected", phase: "response" } as const;
-    expect(marksOf({ code: "device_rejected", phase: "response", progress: null, later, cancelled: true, beforeCancel: true })).toEqual({ later, cancelled: true, beforeCancel: true });
+    expect(marksOf({ code: "device_rejected", phase: "response", progress: null, later, cancelled: true, beforeCancel: 0 })).toEqual({ later, cancelled: true, beforeCancel: 0 });
     expect(marksOf({ code: "device_rejected", phase: "response", progress: null })).toEqual({});
   });
 });

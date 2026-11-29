@@ -61,13 +61,17 @@ export interface OperationFailure<P = unknown> {
    */
   readonly cancelled?: true;
   /**
-   * Set where the operation met this failure, and its `later`, before its
-   * owner cancelled the context, though it reports them after that
-   * cancellation, having first released what it held
-   * (`ConsoleLockGuard.open`): an owner that records its cancellation when it
-   * asks for it reports this failure first (E3).
+   * Where the owner had cancelled the operation's context by the time the
+   * operation reported this failure: how many of `code` and `later`, in that
+   * order, the operation met before that cancellation (the cancellation
+   * itself not counted). An operation can report a failure well after it
+   * met it, having first released what it held (`ConsoleLockGuard.open`), so
+   * an owner that records its cancellation when it asks for it reports these
+   * first and the rest after it (E3). Absent where the owner had not
+   * cancelled: both were met before any cancellation. `ConsoleLockGuard.open`
+   * and `begin` set it.
    */
-  readonly beforeCancel?: true;
+  readonly beforeCancel?: 0 | 1 | 2;
 }
 
 /** The single failure type of shared operations (K3-B). */
@@ -93,7 +97,7 @@ export function marksOf(failure: OperationFailure | undefined): Pick<OperationFa
   return {
     ...(failure?.later === undefined ? {} : { later: failure.later }),
     ...(failure?.cancelled === true ? { cancelled: true as const } : {}),
-    ...(failure?.beforeCancel === true ? { beforeCancel: true as const } : {}),
+    ...(failure?.beforeCancel === undefined ? {} : { beforeCancel: failure.beforeCancel }),
   };
 }
 

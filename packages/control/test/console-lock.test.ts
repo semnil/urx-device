@@ -266,16 +266,16 @@ describe("Console Lock write guard (F20-L-A)", () => {
   // The stop as it stood when the lock read's failure arrived decides it: an owner's stop that lands after that, before
   // the guard has reported, does not take the failure's place.
   it("decide by the stop as it stood when the lock read's failure arrived", async () => {
-    /** A context whose owner stops it right after the stop is first asked for once armed. */
+    /** A context whose owner stops it right after its stops are first asked for once armed. */
     class StoppedWhenAsked extends OperationContext {
       armed = false;
-      override get stopping() {
-        const stopping = super.stopping;
+      override get stops() {
+        const stops = super.stops;
         if (this.armed) {
           this.armed = false;
           this.cancel("interrupted");
         }
-        return stopping;
+        return stops;
       }
     }
     const late = { kind: "failure", failure: { kind: "cause", code: "response_timeout", phase: "response" }, evidence: { state: "unconfirmed" } };
@@ -291,10 +291,12 @@ describe("Console Lock write guard (F20-L-A)", () => {
     const guard = await ConsoleLockGuard.open(c);
     const failure = await failureOf(guard.begin(c));
     expect([failure?.code, failure?.later, c.stopping]).toEqual(["response_timeout", undefined, "interrupted"]);
+    // The read's failure came before that cancellation.
+    expect(failure?.beforeCancel).toBe(1);
   });
 
   // The registration's cancellation mark survives the guard's own report of it, its release failing or not.
-  it("mark a registration's failure met before the owner cancelled while the guard released itself (E3)", async () => {
+  it("count a registration's failure as met before the owner cancelled while the guard released itself (E3)", async () => {
     const opened = async (stop: (context: OperationContext) => void, when: "before" | "releasing") => {
       const t = new FakeTransport();
       t.activation = new OperationFailureError({ code: "device_rejected", phase: "response", progress: null });
@@ -305,9 +307,9 @@ describe("Console Lock write guard (F20-L-A)", () => {
     };
     const cancel = (context: OperationContext) => context.cancel("interrupted");
     const latch = (context: OperationContext) => context.latch("precondition_failed");
-    expect(await opened(cancel, "releasing")).toEqual({ code: "device_rejected", phase: "response", progress: null, beforeCancel: true });
-    // The owner's cancellation before the failure, and a stop that is not the owner's, mark nothing.
-    expect((await opened(cancel, "before"))?.beforeCancel).toBeUndefined();
+    expect(await opened(cancel, "releasing")).toEqual({ code: "device_rejected", phase: "response", progress: null, beforeCancel: 1 });
+    // The owner's cancellation before the failure: none met before it; a stop that is not the owner's marks nothing.
+    expect((await opened(cancel, "before"))?.beforeCancel).toBe(0);
     expect((await opened(latch, "releasing"))?.beforeCancel).toBeUndefined();
     // Nothing cancelled: nothing marked.
     const t = new FakeTransport();

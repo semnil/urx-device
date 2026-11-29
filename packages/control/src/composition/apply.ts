@@ -335,11 +335,9 @@ export async function applyCurrent(
     const failure = operationFailureOf(error);
     const code = failure?.code ?? "internal_error";
     const later = failure?.later ?? null;
-    // The guard's begin returns as soon as its lock read settles. A stop that is not the owner's cancellation came
-    // before that cancellation, and so did the read's own failure, which the cancellation would have cancelled.
-    const first = context.stops[0];
-    const owners = first?.owner === true && first.cause === code;
-    const beforeCancel = owners ? 0 : later === null ? 1 : 2;
+    // The guard's begin says how many of these it met before the owner's cancellation, where the owner had cancelled
+    // by the time it failed; otherwise both came before any cancellation.
+    const beforeCancel = failure?.beforeCancel ?? (later === null ? 1 : 2);
     return { steps: results, error: code, stop: code, cleanup: null, later, reached: 0, beforeCancel };
   }
   try {

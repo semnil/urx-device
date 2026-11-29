@@ -54,11 +54,25 @@ export interface WriteGuard {
   readonly stop: OperationCause | undefined;
 }
 
+let moments = 0;
+
+/**
+ * The next point in the order operations meet what they report (E3): each
+ * call, anywhere in the process, gives a larger number than every call
+ * before it.
+ */
+export function nextMoment(): number {
+  moments += 1;
+  return moments;
+}
+
 /** A stop of an operation, in the order its stops came (`OperationContext.stops`). */
 export interface ContextStop {
   readonly cause: OperationCause;
   /** Whether it is the owner's cancellation (`cancel`), not a guard's latched stop (`latch`). */
   readonly owner: boolean;
+  /** When it came (`nextMoment`). */
+  readonly at: number;
 }
 
 export class OperationContext {
@@ -101,7 +115,7 @@ export class OperationContext {
    */
   cancel(cause: OperationCause): void {
     if (!this.cancelled) {
-      this.#stops.push({ cause, owner: true });
+      this.#stops.push({ cause, owner: true, at: nextMoment() });
     }
     this.#operation.cancel(this.stopping as OperationCause);
   }
@@ -111,7 +125,7 @@ export class OperationContext {
    * does, without being the owner's cancellation. A guard latches once.
    */
   latch(cause: OperationCause): void {
-    this.#stops.push({ cause, owner: false });
+    this.#stops.push({ cause, owner: false, at: nextMoment() });
     this.#operation.cancel(this.stopping as OperationCause);
   }
 
@@ -131,7 +145,12 @@ export class OperationContext {
 
   /** Whether the owner has cancelled the operation (`cancel`), whatever stopped it first. */
   get cancelled(): boolean {
-    return this.#stops.some((stop) => stop.owner);
+    return this.cancelledAt !== undefined;
+  }
+
+  /** When the owner first cancelled the operation (`nextMoment`), or undefined. */
+  get cancelledAt(): number | undefined {
+    return this.#stops.find((stop) => stop.owner)?.at;
   }
 
   /**
@@ -141,7 +160,7 @@ export class OperationContext {
    * before the owner's cancellation (E3).
    */
   get stops(): readonly ContextStop[] {
-    return this.#stops;
+    return [...this.#stops];
   }
 
   /** Releases the transport owner; call once the operation has completed. */
