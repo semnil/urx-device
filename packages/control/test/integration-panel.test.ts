@@ -5,7 +5,7 @@ import { MODELS } from "../src/catalog/models.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import { dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, writeSetting, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
-import { settingHandlers } from "../src/operations/registry.js";
+import { settingHandlers, writeAddressesOf } from "../src/operations/registry.js";
 import { FakeTransport } from "./fake-transport.js";
 
 const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
@@ -66,6 +66,8 @@ describe("knob assignments and bank (F12-K)", () => {
   it("write a legal triple as three ordered strings, keeping accepted steps on a later rejection", async () => {
     const transport = new FakeTransport().script("setText", accepted, accepted, accepted);
     const result = await writeAny(new OperationContext(transport, "URX44"), "knob.assignment", { bank: 2, knob: "c" }, MONITOR);
+    // The addresses a write sends to, named without traffic, are the ones it sent to.
+    expect(writeAddressesOf("URX44", "knob.assignment", { bank: 2, knob: "c" })).toEqual(transport.calls.map(({ address }) => address));
     expect(transport.calls.map(({ address, value }) => ({ address, value }))).toEqual([
       { address: at(770, 6), value: "Monitor" },
       { address: at(771, 6), value: "Monitor 2" },

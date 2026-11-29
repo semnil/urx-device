@@ -693,6 +693,10 @@ export function fxParameterSetting<V>(rule: FxParameterRule) {
     check(model: string, target: unknown): void {
       resolve(model, target);
     },
+    /** The one address the parameter's write sends to, the FX array's slot, after the same static checks; no traffic. */
+    writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
+      return [leaf(resolve(model, target))];
+    },
     async read(context: OperationContext, target: unknown): Promise<Reading<V>> {
       const resolved = resolve(context.model, target);
       const codec = (await prepare(context, resolved)) as Codec;
@@ -858,6 +862,10 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
     /** The read's static checks without traffic (holder, effect, parameter and band): its refusal, if any. */
     check(model: string, target: unknown): void {
       resolve(model, target);
+    },
+    /** The one address the parameter's write sends to, the engine's slot, after the same static checks; no traffic. */
+    writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
+      return [resolve(model, target).leaf];
     },
     async read(context: OperationContext, target: unknown): Promise<Reading<V>> {
       const resolved = resolve(context.model, target);

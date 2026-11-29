@@ -199,6 +199,11 @@ export interface WriteHandler<K extends SettingId> extends ReadHandler<K> {
    */
   validate?(model: string, target: Target<K>, value: Input<K>): void;
   /**
+   * The addresses a write sends to, in order, after the target's static
+   * checks; no traffic. Absent where it is `locate`'s one address.
+   */
+  writeAddresses?(model: string, target: Target<K>): readonly ParameterAddress[];
+  /**
    * The plan with the operation's required prerequisite reads, sending no
    * write (O13); absent where the plan needs no device state. A condition in
    * `affected` is one an earlier unsent write can change: it is still read
@@ -468,6 +473,24 @@ export function writeSetting<A extends WriteArgs | DecimalWriteArgs>(
     const handler = writeHandler(id, context.model, target) as WriteHandler<A[0]>;
     return handler.write(context, target as Target<A[0]>, canonicalRequest(value) as Input<A[0]>) as Promise<WriteResult<Planned<A>>>;
   });
+}
+
+/**
+ * The parameter addresses a write of `id` at `target` sends to, in order,
+ * after the write's static target checks, which refuse as the write would;
+ * no traffic: the setting's one address, an effect parameter's engine or FX
+ * array slot, or a knob assignment's three components. A setting without a
+ * write is unsupported.
+ */
+export function writeAddressesOf(model: string, id: SettingId, target: unknown): readonly ParameterAddress[] {
+  const handler = writeHandler(id as WritableSettingId, model, target) as unknown as WriteHandler<SettingId>;
+  if (handler.writeAddresses !== undefined) {
+    return handler.writeAddresses(model, target as never);
+  }
+  if (handler.locate === undefined) {
+    throw new OperationFailureError({ code: "internal_error", phase: "preparation", progress: null });
+  }
+  return [handler.locate(model, target as never).at];
 }
 
 /** The plan a write of `value` would send, through the same validation; no traffic. */

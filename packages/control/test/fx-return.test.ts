@@ -4,7 +4,7 @@ import { FX2_FREQUENCY_DECIHZ, INITIAL_DELAY_DECIMS, REVX_FREQUENCY_HZ, REVX_TIM
 import type { StopsRule, ValueRule } from "../src/catalog/rules.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
-import { dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, settingHandlers, validateSetting, writeSetting, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
+import { dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, settingHandlers, validateSetting, writeAddressesOf, writeSetting, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
 import { FakeTransport } from "./fake-transport.js";
 
 const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
@@ -162,6 +162,8 @@ describe("FX returns (F06-F, F06-V)", () => {
       expect(result.planned, `${effect} ${name} ${String(value)}`).toBe(planned);
       expect(transport.calls.map((call) => call.method)).toEqual(["getNumeric", "setNumeric"]);
       expect(transport.calls[1]?.value, `${effect} ${name}`).toBe(raw);
+      // The address a write sends to, named without traffic, is the one it sent to.
+      expect(writeAddressesOf("URX44", "bus.fx.parameter", { bus, effect, parameter: name }), `${effect} ${name}`).toEqual([transport.calls[1]?.address]);
     }
     for (const [effect, name, bad] of [
       ["rev-x-hall", "low-frequency", 21],

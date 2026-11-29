@@ -9,6 +9,7 @@ import type { KnobAssignment, KnobAssignmentReading } from "../catalog/settings.
 import type { OperationContext } from "./context.js";
 import { marksOf, OperationFailureError } from "./failure.js";
 import type { CompositeReadProgress, CompositeStep, Reading, WritePlan, WriteProgress, WriteResult } from "./results.js";
+import type { ParameterAddress } from "./transport.js";
 import { address, modelOf, readTextDecoded, refuse, targetOf, writeText } from "./setting-io.js";
 
 const rule = KNOB_RULES["knob.assignment"];
@@ -45,6 +46,11 @@ export const knobAssignment = {
   /** The bank and knob checked without traffic: the refusal a read would make before any request. */
   check(model: string, target: unknown): void {
     slot(model, target);
+  },
+  /** The three addresses a write sends to, its components' in write order, after the same checks; no traffic. */
+  writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
+    const y = slot(model, target);
+    return rule.components.map((component) => address(component.paramId, y));
   },
   async read(context: OperationContext, target: unknown): Promise<Reading<KnobAssignmentReading>> {
     const y = slot(context.model, target);
