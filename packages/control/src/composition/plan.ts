@@ -4,21 +4,19 @@
 // and planned with each setting's own validation and rounding (F18-V); a
 // missing or invalid included value refuses the whole plan.
 
-import { BUS_TOKENS } from "../catalog/buses.js";
-import { SOURCE_TOKENS } from "../catalog/inputs.js";
-import { OUTPUT_TOKENS } from "../catalog/output-routing.js";
 import { settingDefinitions, type SettingDefinitionBase, type SettingId } from "../catalog/settings.js";
 import type { Model } from "../catalog/models.js";
 import { urxfValue, type UrxfChunk, type UrxfFile } from "../catalog/urxf.js";
 import { MONO_CHANNELS } from "../catalog/channels.js";
 import { FX_RETURN_RULES } from "../catalog/fx-return.js";
-import { INSERT_FX_PARAMETER_RULES, PITCH_CLASSES } from "../catalog/insert-fx.js";
+import { INSERT_FX_PARAMETER_RULES } from "../catalog/insert-fx.js";
 import { OUTPUT_EQ_RULES } from "../catalog/output-eq.js";
-import type { FxParameterRule, InsertEffectRule, ValueRule } from "../catalog/rules.js";
+import type { FxParameterRule, InsertEffectRule } from "../catalog/rules.js";
 import { OperationFailureError, operationFailureOf } from "../operations/failure.js";
 import { decodeFileSetting, previewSetting, validateSetting, type ReadArgs, type WriteArgs } from "../operations/registry.js";
 import { codecOf } from "../operations/rules.js";
 import { EXCLUDED, PHASES, type OmissionReason } from "./coverage.js";
+import { deviceDriven, fxParameterOrder, insertParameterOrder, k36Order } from "./order.js";
 import { targetsOf } from "./targets.js";
 
 /** The combined bound on steps and omissions of one apply (F18-Q). */
@@ -90,7 +88,8 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
     omissions.push({ setting, target, component, reason });
   };
   const value = (setting: SettingId, target: object) => writeValueOf(decodeFileSetting(chunk, model, ...([setting, target] as unknown as ReadArgs)));
-  const control = deviceControlled(chunk, model);
+  // F18-O: decided from the strictly decoded file values only.
+  const driven = deviceDriven((setting, target) => decodeFileSetting(chunk, model, ...([setting, target] as unknown as ReadArgs)));
   // The file's rate is part of the plan: a missing or invalid one refuses the file here (L3).
   const fileRate = value("device.sample-rate", {}) as number;
 
@@ -151,9 +150,8 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
           throw error;
         }
         // One reason per omission, in F18-R-A's precedence: not writable, then the bank rule (above), then device control.
-        const native = control(setting, target);
-        if (native !== undefined) {
-          omit(setting, target, native);
+        if (driven(setting, target)) {
+          omit(setting, target, "device_controlled");
           continue;
         }
         room();
@@ -161,7 +159,7 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
       }
     }
   }
-  orderByTarget(steps);
+  steps.splice(0, steps.length, ...k36Order(steps, (step) => step.requested));
   // Scope exclusions present in the catalog for this model, in catalog order.
   for (const [setting, reason] of Object.entries(EXCLUDED) as [SettingId, OmissionReason][]) {
     const rule = (settingDefinitions as Record<string, SettingDefinitionBase>)[setting]?.rule;
@@ -179,37 +177,6 @@ function geqWritable(setting: SettingId, target: object): boolean {
   }
   const { bus, band } = target as { bus: "stereo" | "mix-1" | "mix-2"; band: string };
   return (OUTPUT_EQ_RULES["bus.geq.gain"].address[bus].writableBands as readonly string[]).includes(band);
-}
-
-/**
- * The F18-C automatic-control omissions, decided from the strictly decoded
- * file values only: COMP 1-knob On omits the manual dynamics; 1-knob Off with
- * Auto Makeup On omits Gain; a PEQ 1-knob On omits its four bands.
- */
-function deviceControlled(chunk: UrxfChunk, model: Model) {
-  const read = (setting: SettingId, target: object) => decodeFileSetting(chunk, model, ...([setting, target] as unknown as ReadArgs));
-  const COMP_MANUAL = new Set(["channel.comp.threshold", "channel.comp.ratio", "channel.comp.gain", "channel.comp.knee", "channel.comp.attack", "channel.comp.release"]);
-  const PEQ_BANDS = new Set(["channel.eq.band.on", "channel.eq.band.type", "channel.eq.band.q", "channel.eq.band.frequency", "channel.eq.band.gain"]);
-  const BUS_PEQ_BANDS = new Set(["bus.peq.band.on", "bus.peq.band.type", "bus.peq.band.q", "bus.peq.band.frequency", "bus.peq.band.gain"]);
-  return (setting: SettingId, target: object): OmissionReason | undefined => {
-    const own = target as { channel?: number; bus?: string };
-    if (COMP_MANUAL.has(setting)) {
-      const channel = { channel: own.channel };
-      if (read("channel.comp.one-knob.on", channel) === true) {
-        return "device_controlled";
-      }
-      if (setting === "channel.comp.gain" && read("channel.comp.auto-makeup", channel) === true) {
-        return "device_controlled";
-      }
-    }
-    if (PEQ_BANDS.has(setting) && read("channel.eq.one-knob.on", { channel: own.channel }) === true) {
-      return "device_controlled";
-    }
-    if (BUS_PEQ_BANDS.has(setting) && read("bus.peq.one-knob.on", { bus: own.bus }) === true) {
-      return "device_controlled";
-    }
-    return undefined;
-  };
 }
 
 /**
@@ -237,14 +204,13 @@ function planFxParameters(
       const stored = urxfValue(chunk, at.array, 0, slot);
       return typeof stored === "number" ? `${stored}` : invalid();
     };
-    const names = Object.keys(effectRule.parameters);
-    // REV-X: Room Size before Reverb Time. Delay (F18-D-A): Sync, BPM, Note, the rest, then Delay Time.
-    const ordered = names.includes("room-size")
-      ? ["room-size", ...names.filter((name) => name !== "room-size")]
-      : names.includes("sync")
-        ? [...DELAY_FIRST, ...names.filter((name) => !DELAY_FIRST.includes(name) && name !== "delay-time"), "delay-time"]
-        : names;
-    for (const parameter of ordered) {
+    // The file's own values of the effect's parameters, which drive a Delay Time (F18-D-A).
+    const decoded = (parameter: string) => {
+      const field = effectRule.parameters[parameter];
+      return field === undefined || field.value.kind === "context-stops" ? undefined : codecOf(field.value).decode(raw(field.slot));
+    };
+    const driven = deviceDriven((setting, target) => (setting === "bus.fx.parameter" ? decoded((target as { parameter: string }).parameter) : undefined));
+    for (const parameter of fxParameterOrder(effect)) {
       const field = effectRule.parameters[parameter];
       if (field === undefined) {
         continue;
@@ -263,7 +229,7 @@ function planFxParameters(
       const target = { bus, effect, parameter };
       // Every stored value is checked before any write, an omitted Delay Time included (F18-D-A, F18-V).
       validateSetting(model, ...(["bus.fx.parameter", target, requested] as unknown as WriteArgs));
-      if (parameter === "delay-time" && codecOf({ kind: "switch" }).decode(raw(effectRule.parameters["sync"]?.slot ?? -1)) === true) {
+      if (driven("bus.fx.parameter", target)) {
         omit("bus.fx.parameter", target, "device_controlled");
         continue;
       }
@@ -272,9 +238,6 @@ function planFxParameters(
     }
   }
 }
-
-/** The Delay parameters sent first, in this order (F18-D-A). */
-const DELAY_FIRST = ["sync", "bpm", "note"];
 
 /**
  * Insert-FX parameters (K36 phase 6, F18-X-A, F18-N-A): each engine a file
@@ -322,105 +285,23 @@ function planInsertParameters(
       const stored = urxfValue(chunk, effectRule.engine, 0, slot);
       return typeof stored === "number" ? `${stored}` : invalid();
     };
-    // Every field, a band parameter once per band, in slot order, each decoded strictly and checked.
-    const fields = Object.entries(effectRule.parameters)
-      .flatMap(([parameter, field]): { parameter: string; band?: string; slot: number; value: ValueRule }[] =>
-        field === undefined
-          ? []
-          : "bands" in field
-            ? rule.bands.flatMap((band) => (field.bands[band] === undefined ? [] : [{ parameter, band, slot: field.bands[band] as number, value: field.value }]))
-            : [{ parameter, slot: field.slot, value: field.value }],
-      )
-      .sort((a, b) => a.slot - b.slot)
-      .map((field) => {
-        const requested = codecOf(field.value).decode(raw(field.slot)) ?? invalid();
-        const target = { ...holder, effect, parameter: field.parameter, ...(field.band === undefined ? {} : { band: field.band }) };
-        validateSetting(model, ...([setting, target, requested] as unknown as WriteArgs));
-        return { ...field, requested, target };
-      });
-    const named = (parameter: string) => fields.find((field) => field.parameter === parameter && field.band === undefined) ?? invalid();
-    let order = fields;
-    let driven = new Set<(typeof fields)[number]>();
-    if (effect === "multi-band-comp") {
-      const leading = [named("one-knob-on"), named("one-knob-level")];
-      const manual = fields.filter((field) => !leading.includes(field));
-      order = [...leading, ...manual];
-      if (named("one-knob-on").requested === true) driven = new Set(manual);
-    } else if (effect === "pitch-fix") {
-      const leading = ["midi-enable", "midi-realtime", "key", "scale"].map(named);
-      const notes = PITCH_CLASSES.map((pitch) => named(`note-${pitch}`));
-      order = [...leading, ...notes, ...fields.filter((field) => !leading.includes(field) && !notes.includes(field))];
-      if (!(named("midi-enable").requested === false && named("scale").requested === "custom")) driven = new Set(notes);
-    }
-    for (const field of order) {
-      if (driven.has(field)) {
+    // Every field, a band parameter once per band, in K36 order, each decoded strictly and checked.
+    const fields = insertParameterOrder(setting, effect).map((field) => {
+      const requested = codecOf(field.value).decode(raw(field.slot)) ?? invalid();
+      const target = { ...holder, effect, parameter: field.parameter, ...(field.band === undefined ? {} : { band: field.band }) };
+      validateSetting(model, ...([setting, target, requested] as unknown as WriteArgs));
+      return { ...field, requested, target };
+    });
+    // The file's own values of the layout, which drive the 1-knob's manual parameters and Pitch Fix's notes (F18-X-A, F18-N-A).
+    const named = (parameter: string) => fields.find((field) => field.parameter === parameter && field.band === undefined)?.requested;
+    const driven = deviceDriven((own, target) => (own === setting ? named((target as { parameter: string }).parameter) : undefined));
+    for (const field of fields) {
+      if (driven(setting, field.target)) {
         omit(setting, field.target, "device_controlled");
         continue;
       }
       room();
       steps.push({ phase, setting, target: field.target, component: null, requested: field.requested, planned: null });
     }
-  }
-}
-
-/** The entity a step's target names (K36 target order): a jack, a channel, a send route, a bus, an output, a track. */
-/** A step's target kind and its position in the kind's canonical order (K36). */
-function entityOf(step: PlannedStep): { kind: string; position: number } {
-  const target = step.target as { input?: number; channel?: number; source?: string; destination?: string; bus?: string; output?: string; track?: number };
-  if (target.destination !== undefined) {
-    // Sources by C12 number, then FX 1/2; destinations MIX 1/2, FX 1/2 within each (targetsOf).
-    const source = target.source?.startsWith("channel-") === true ? Number(target.source.slice(8)) : 1000 + ["fx-1", "fx-2"].indexOf(target.source ?? "");
-    return { kind: "send", position: source * 10 + ["mix-1", "mix-2", "fx-1", "fx-2"].indexOf(target.destination) };
-  }
-  if (target.input !== undefined) return { kind: "input", position: target.input };
-  if (target.channel !== undefined) return { kind: "channel", position: target.channel };
-  if (target.source !== undefined) return { kind: "source", position: (SOURCE_TOKENS as readonly string[]).indexOf(target.source) };
-  if (target.bus !== undefined) return { kind: "bus", position: (BUS_TOKENS as readonly string[]).indexOf(target.bus) };
-  if (target.output !== undefined) return { kind: "output", position: (OUTPUT_TOKENS as readonly string[]).indexOf(target.output) };
-  if (target.track !== undefined) return { kind: "track", position: target.track };
-  return { kind: "device", position: 0 };
-}
-
-/**
- * K36: a phase iterates its targets, each target's settings in the phase's
- * order, targets in their canonical order: target kinds as they first appear
- * in the phase, targets of a kind in the catalog's canonical order (channels
- * by C12 number, buses STEREO, MIX 1/2, FX 1/2, STREAMING, MONITOR 1/2,
- * outputs in their published order, jacks and tracks ascending). Phase 6 is the
- * exception: every Insert-FX type, then the engines' values, then every On.
- * Within a bus in phase 5, the sided GEQ settings go left, then right, after
- * the bus's other settings (F18-G). Within a jack in phase 3, the file's
- * phantom and HI-Z switches go Off requests before On, phantom before HI-Z
- * within each (F18-IN-B).
- */
-function orderByTarget(steps: PlannedStep[]): void {
-  let start = 0;
-  while (start < steps.length) {
-    const phase = (steps[start] as PlannedStep).phase;
-    let end = start;
-    while (end < steps.length && (steps[end] as PlannedStep).phase === phase) end += 1;
-    if (phase !== 6) {
-      const block = steps.slice(start, end);
-      const kinds = new Map<string, number>();
-      for (const step of block) if (!kinds.has(entityOf(step).kind)) kinds.set(entityOf(step).kind, kinds.size);
-      const entity = (step: PlannedStep) => {
-        const { kind, position } = entityOf(step);
-        return (kinds.get(kind) as number) * 100_000 + position;
-      };
-      const rank = (step: PlannedStep) => {
-        if (phase === 5) {
-          const side = (step.target as { side?: string }).side;
-          return side === "left" ? 1 : side === "right" ? 2 : 0;
-        }
-        if (phase === 3 && (step.setting === "input.phantom" || step.setting === "input.hi-z")) {
-          return (step.requested === true ? 2 : 0) + (step.setting === "input.hi-z" ? 1 : 0);
-        }
-        return phase === 3 ? 4 : 0;
-      };
-      const keyed = block.map((step, index) => ({ step, index, entity: entity(step), rank: rank(step) }));
-      keyed.sort((a, b) => a.entity - b.entity || a.rank - b.rank || a.index - b.index);
-      steps.splice(start, block.length, ...keyed.map((each) => each.step));
-    }
-    start = end;
   }
 }

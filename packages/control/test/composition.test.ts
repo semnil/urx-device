@@ -9,6 +9,7 @@ import { settingDefinitions, type SettingDefinitionBase, type SettingId } from "
 import type { UrxfChunk, UrxfFile } from "../src/catalog/urxf.js";
 import { applyCurrent } from "../src/composition/apply.js";
 import { EXCLUDED, PHASES } from "../src/composition/coverage.js";
+import { deviceDriven, fxParameterOrder, insertParameterOrder, k36Order } from "../src/composition/order.js";
 import { PendingEffects } from "../src/composition/effects.js";
 import { PLAN_ITEM_LIMIT, planCurrent } from "../src/composition/plan.js";
 import { targetsOf } from "../src/composition/targets.js";
@@ -106,6 +107,98 @@ describe("the target enumeration (K36)", () => {
     expect(operations.targetsOf).toBe(targetsOf);
     expect(operations.targetsOf(settingDefinitions["channel.fader"].rule, "URX22")).toEqual([1, 2, 3, 5, 7, 9].map((channel) => ({ channel })));
     expect(operations.targetsOf(settingDefinitions["channel.insert-fx.parameter"].rule, "URX44")).toEqual([]);
+  });
+});
+
+describe("the K36 order and the settings the unit drives, public from ./operations", () => {
+  it("are the plan's own", () => {
+    expect(operations.k36Order).toBe(k36Order);
+    expect(operations.fxParameterOrder).toBe(fxParameterOrder);
+    expect(operations.insertParameterOrder).toBe(insertParameterOrder);
+    expect(operations.deviceDriven).toBe(deviceDriven);
+  });
+
+  it("order every planned write as the plan sends it, from the settings setting by setting (K36)", () => {
+    for (const model of models) {
+      const steps = planCurrent(synthesize(model), model).steps;
+      const phaseOf = (setting: string) => PHASES.findIndex((phase) => (phase.settings as readonly string[]).includes(setting)) * 1000 + (PHASES.find((phase) => (phase.settings as readonly string[]).includes(setting))?.settings as readonly string[]).indexOf(setting);
+      const bySetting = [...steps].sort((a, b) => phaseOf(a.setting) - phaseOf(b.setting));
+      expect(k36Order(bySetting, (step) => step.requested), model).toEqual(steps);
+    }
+  });
+
+  it("send a jack's Off switches before its On switches, Off where no value is given, and a setting no phase lists last", () => {
+    const items = [
+      { setting: "input.gain" as SettingId, target: { input: 1 }, on: undefined },
+      { setting: "input.hi-z" as SettingId, target: { input: 1 }, on: false },
+      { setting: "input.phantom" as SettingId, target: { input: 1 }, on: true },
+      { setting: "knob.assignment" as SettingId, target: { bank: 1, knob: "a" }, on: undefined },
+      { setting: "channel.fader" as SettingId, target: { channel: 1 }, on: undefined },
+    ];
+    expect(k36Order(items, (item) => item.on).map((item) => item.setting)).toEqual(["input.hi-z", "input.phantom", "input.gain", "channel.fader", "knob.assignment"]);
+    expect(k36Order(items).map((item) => item.setting)).toEqual(["input.phantom", "input.hi-z", "input.gain", "channel.fader", "knob.assignment"]);
+  });
+
+  it("order an effect's parameters: REV-X Room Size first, Delay Sync, BPM and Note first and Delay Time last, the 1-knob and Pitch Fix's leading ones first", () => {
+    expect(fxParameterOrder("rev-x-hall")[0]).toBe("room-size");
+    const delay = fxParameterOrder("mono-delay");
+    expect(delay.slice(0, 3)).toEqual(["sync", "bpm", "note"]);
+    expect(delay.at(-1)).toBe("delay-time");
+    expect(fxParameterOrder("no-such-effect")).toEqual([]);
+    expect(insertParameterOrder("bus.insert-fx.parameter", "multi-band-comp").slice(0, 2).map((field) => field.parameter)).toEqual(["one-knob-on", "one-knob-level"]);
+    const pitchFix = insertParameterOrder("channel.insert-fx.parameter", "pitch-fix").map((field) => field.parameter);
+    expect(pitchFix.slice(0, 16)).toEqual([
+      "midi-enable",
+      "midi-realtime",
+      "key",
+      "scale",
+      ...["c", "c-sharp", "d", "d-sharp", "e", "f", "f-sharp", "g", "g-sharp", "a", "a-sharp", "b"].map((pitch) => `note-${pitch}`),
+    ]);
+    expect(insertParameterOrder("channel.insert-fx.parameter", "no-such-effect")).toEqual([]);
+  });
+
+  it("drive a setting only by the value read gives the setting that drives it (F18-O, F18-D-A, F18-X-A, F18-N-A)", () => {
+    const reading = (values: Record<string, unknown>) => deviceDriven((setting, target) => values[key(setting, target)]);
+    const none = reading({});
+    for (const [setting, target] of [
+      ["channel.comp.threshold", { channel: 1 }],
+      ["channel.comp.gain", { channel: 1 }],
+      ["channel.eq.band.gain", { channel: 1, band: "low" }],
+      ["bus.peq.band.gain", { bus: "stereo", band: "low" }],
+      ["bus.fx.parameter", { bus: "fx-1", effect: "mono-delay", parameter: "delay-time" }],
+      ["bus.insert-fx.parameter", { bus: "stereo", effect: "multi-band-comp", parameter: "attack", band: "low" }],
+      ["channel.fader", { channel: 1 }],
+    ] as const) {
+      expect(none(setting, target), setting).toBe(false);
+    }
+    const driven = reading({
+      [key("channel.comp.one-knob.on", { channel: 1 })]: true,
+      [key("channel.comp.auto-makeup", { channel: 2 })]: true,
+      [key("channel.eq.one-knob.on", { channel: 1 })]: true,
+      [key("bus.peq.one-knob.on", { bus: "stereo" })]: true,
+      [key("bus.fx.parameter", { bus: "fx-1", effect: "mono-delay", parameter: "sync" })]: true,
+      [key("bus.insert-fx.parameter", { bus: "stereo", effect: "multi-band-comp", parameter: "one-knob-on" })]: true,
+    });
+    expect(driven("channel.comp.threshold", { channel: 1 })).toBe(true);
+    expect(driven("channel.comp.threshold", { channel: 2 })).toBe(false);
+    expect(driven("channel.comp.gain", { channel: 2 })).toBe(true);
+    expect(driven("channel.eq.band.gain", { channel: 1, band: "low" })).toBe(true);
+    expect(driven("bus.peq.band.gain", { bus: "stereo", band: "low" })).toBe(true);
+    expect(driven("bus.fx.parameter", { bus: "fx-1", effect: "mono-delay", parameter: "delay-time" })).toBe(true);
+    expect(driven("bus.fx.parameter", { bus: "fx-1", effect: "mono-delay", parameter: "feedback" })).toBe(false);
+    expect(driven("bus.insert-fx.parameter", { bus: "stereo", effect: "multi-band-comp", parameter: "attack", band: "low" })).toBe(true);
+    expect(driven("bus.insert-fx.parameter", { bus: "stereo", effect: "multi-band-comp", parameter: "one-knob-level" })).toBe(false);
+    // Pitch Fix's notes are the unit's until MIDI Enable reads Off and the Scale Custom.
+    const note = { channel: 1, effect: "pitch-fix", parameter: "note-c" };
+    const pitch = (enable: unknown, scale: unknown) =>
+      reading({ [key("channel.insert-fx.parameter", { channel: 1, effect: "pitch-fix", parameter: "midi-enable" })]: enable, [key("channel.insert-fx.parameter", { channel: 1, effect: "pitch-fix", parameter: "scale" })]: scale })(
+        "channel.insert-fx.parameter",
+        note,
+      );
+    expect(pitch(false, "custom")).toBe(false);
+    expect(pitch(true, "custom")).toBe(true);
+    expect(pitch(false, "major")).toBe(true);
+    expect(pitch(undefined, undefined)).toBe(true);
   });
 });
 
