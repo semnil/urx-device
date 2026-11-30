@@ -129,6 +129,14 @@ export const PHASES: readonly { readonly phase: number; readonly settings: reado
       "bus.delay.time",
       "bus.delay.frame-rate",
       "cue.mode",
+      // The oscillator the file stores, its level before where it sends its sound (K36-6). Its On is not in a
+      // settings file (the unit loads it off) and stays excluded.
+      "oscillator.mode",
+      "oscillator.frequency",
+      "oscillator.level",
+      "oscillator.burst-width",
+      "oscillator.burst-interval",
+      "oscillator.assign",
     ],
   },
   // Per source and destination: tap, on, level, then pan (F18-PAN); then the STEREO assignments.
@@ -153,12 +161,6 @@ export const EXCLUDED: Readonly<Partial<Record<SettingId, OmissionReason>>> = {
   "channel.cue": "excluded_by_scope",
   "bus.cue": "excluded_by_scope",
   "oscillator.on": "excluded_by_scope",
-  "oscillator.mode": "excluded_by_scope",
-  "oscillator.frequency": "excluded_by_scope",
-  "oscillator.level": "excluded_by_scope",
-  "oscillator.burst-width": "excluded_by_scope",
-  "oscillator.burst-interval": "excluded_by_scope",
-  "oscillator.assign": "excluded_by_scope",
   "device.brightness": "excluded_by_scope",
   "device.auto-power-off": "excluded_by_scope",
   "device.auto-power-off-time": "excluded_by_scope",

@@ -336,6 +336,23 @@ describe("CURRENT composition (K36, F18)", () => {
     }
   });
 
+  it("write the oscillator the file stores in phase 8, its level before its destinations, and omit its On (K36-6)", () => {
+    for (const model of models) {
+      const plan = planCurrent(synthesize(model), model);
+      const osc = plan.steps.filter((s) => s.setting.startsWith("oscillator."));
+      expect(new Set(osc.map((s) => s.phase)), model).toEqual(new Set([8]));
+      const order = [...new Set(osc.map((s) => s.setting))];
+      expect(order, model).toEqual(["oscillator.mode", "oscillator.frequency", "oscillator.level", "oscillator.burst-width", "oscillator.burst-interval", "oscillator.assign"]);
+      // Every destination the model has, each one step.
+      expect(osc.filter((s) => s.setting === "oscillator.assign").length, model).toBe(targetsOf(settingDefinitions["oscillator.assign"].rule, model).length);
+      // The oscillator is phase 8's last steps.
+      const phase8 = plan.steps.filter((s) => s.phase === 8);
+      expect(phase8.slice(-osc.length), model).toEqual(osc);
+      expect(plan.steps.some((s) => s.setting === "oscillator.on"), model).toBe(false);
+      expect(plan.omissions.filter((o) => o.setting.startsWith("oscillator.")), model).toEqual([{ setting: "oscillator.on", target: {}, component: null, reason: "excluded_by_scope" }]);
+    }
+  });
+
   it("name the setting and target a refused file value is at, and none for a refusal of the whole file (K36-8)", () => {
     const refusalOf = (file: UrxfFile, model: Model, limit?: number) => {
       try {
@@ -738,7 +755,8 @@ describe("CURRENT composition (K36, F18)", () => {
         for (const phase of new Set(plan.steps.map((s) => s.phase))) {
           if (phase === 6) continue;
           const runs: [string, number][] = [];
-          for (const step of plan.steps.filter((s) => s.phase === phase)) {
+          // The oscillator ends phase 8 setting by setting, its level before its destinations (K36-6), tested on its own.
+          for (const step of plan.steps.filter((s) => s.phase === phase && !s.setting.startsWith("oscillator."))) {
             const entity = canonical(step.target as Record<string, unknown>);
             const last = runs.at(-1);
             if (last?.[0] !== entity[0] || last[1] !== entity[1]) runs.push(entity);
