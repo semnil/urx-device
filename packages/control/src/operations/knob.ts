@@ -8,10 +8,10 @@ import { KNOB_RULES } from "../catalog/integration-panel.js";
 import type { KnobAssignment, KnobAssignmentReading } from "../catalog/settings.js";
 import type { OperationContext } from "./context.js";
 import { marksOf, OperationFailureError } from "./failure.js";
-import type { CompositeReadProgress, CompositeStep, Reading, WritePlan, WriteProgress, WriteResult } from "./results.js";
+import type { CompositeReadProgress, CompositeStep, Reading, WritePlan, WriteResult } from "./results.js";
 import type { StoredAddress, StoredValue } from "./rules.js";
 import type { ParameterAddress } from "./transport.js";
-import { address, checkedStored, modelOf, readStored, readTextDecoded, refuse, targetOf, writeStoredAt, writeText } from "./setting-io.js";
+import { address, checkedStored, modelOf, readStored, readTextDecoded, refuse, stepFailure, targetOf, writeStoredAt, writeText } from "./setting-io.js";
 
 const rule = KNOB_RULES["knob.assignment"];
 
@@ -70,30 +70,6 @@ async function eachComponent(context: OperationContext, step: (component: (typeo
       });
     }
   }
-}
-
-/**
- * The failure of a write whose step `index` failed: the steps accepted
- * before it kept, that one with its outcome (and the unit's code for a
- * rejection), the rest unsent (O11).
- */
-function stepFailure<V>(error: unknown, steps: CompositeStep[], index: number, plan: WritePlan<V>): unknown {
-  if (!(error instanceof OperationFailureError)) {
-    return error;
-  }
-  const failure = error.failure as { code: never; phase: never; progress: WriteProgress<unknown> | null };
-  const progress = failure.progress;
-  steps[index] = {
-    ...(steps[index] as CompositeStep),
-    outcome: progress?.outcome ?? "uncertain",
-    ...(progress?.responseCode === undefined ? {} : { responseCode: progress.responseCode }),
-  };
-  return new OperationFailureError<WriteProgress<V>>({
-    code: failure.code,
-    phase: failure.phase,
-    progress: { ...plan, outcome: steps[index]?.outcome ?? "uncertain", steps },
-    ...marksOf(error.failure),
-  });
 }
 
 export const knobAssignment = {

@@ -8,7 +8,7 @@ import { isModel, type Model } from "../catalog/models.js";
 import type { OperationContext, Received } from "./context.js";
 import { marksOf, OperationFailureError, type OperationCause } from "./failure.js";
 import type { NativeFailure, NativePostResult, NativeReadResult, PostEvidence } from "./native.js";
-import type { Reading, WriteOutcome, WritePlan, WriteProgress, WriteResult } from "./results.js";
+import type { CompositeStep, Reading, WriteOutcome, WritePlan, WriteProgress, WriteResult } from "./results.js";
 import type { StoredAddress, StoredKind, StoredValue } from "./rules.js";
 import type { ParameterAddress } from "./transport.js";
 
@@ -234,3 +234,26 @@ async function writeWith<V>(
   throw context.failureOf(failure, progress);
 }
 
+/**
+ * The failure of a write whose step `index` failed: the steps accepted
+ * before it kept, that one with its outcome (and the unit's code for a
+ * rejection), the rest unsent (O11).
+ */
+export function stepFailure<V>(error: unknown, steps: CompositeStep[], index: number, plan: WritePlan<V>): unknown {
+  if (!(error instanceof OperationFailureError)) {
+    return error;
+  }
+  const failure = error.failure as { code: never; phase: never; progress: WriteProgress<unknown> | null };
+  const progress = failure.progress;
+  steps[index] = {
+    ...(steps[index] as CompositeStep),
+    outcome: progress?.outcome ?? "uncertain",
+    ...(progress?.responseCode === undefined ? {} : { responseCode: progress.responseCode }),
+  };
+  return new OperationFailureError<WriteProgress<V>>({
+    code: failure.code,
+    phase: failure.phase,
+    progress: { ...plan, outcome: steps[index]?.outcome ?? "uncertain", steps },
+    ...marksOf(error.failure),
+  });
+}
