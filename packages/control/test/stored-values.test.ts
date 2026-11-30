@@ -364,6 +364,67 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
     expect({ code: own?.code, cancelled: own?.cancelled }).toEqual({ code: "device_rejected", cancelled: undefined });
   });
 
+  it("mark a write a guard stops at its send boundary as the cancellation, after a prerequisite read and between steps, and keep the steps accepted", async () => {
+    const guard = () => {
+      let stop: "precondition_failed" | undefined;
+      return { guard: { get stop() { return stop; } }, latch: () => { stop = "precondition_failed"; } };
+    };
+    // After the FX selector read, through the stored write back, the handler and the ordinary write alike.
+    const delay = { bus: "fx-2", effect: "mono-delay", parameter: "hpf" };
+    const entries = [
+      (context: OperationContext) => writeStoredValues(context, "bus.fx.parameter", delay, [numeric("3")]),
+      (context: OperationContext) => (settingHandlers["bus.fx.parameter"] as unknown as { writeStored: (c: OperationContext, t: unknown, s: unknown) => Promise<unknown> }).writeStored(context, delay, [numeric("3")]),
+      (context: OperationContext) => writeSetting(context, ...(["bus.fx.parameter", delay, "thru"] as unknown as WriteArgs)),
+    ];
+    for (const entry of entries) {
+      const unit = new Unit(selected("fx-2", "mono-delay"));
+      const context = new OperationContext(unit, "URX44V");
+      const { guard: own, latch } = guard();
+      context.guardWrites(own);
+      const answer = unit.getNumeric.bind(unit);
+      unit.getNumeric = (address, request) => {
+        latch();
+        return answer(address, request);
+      };
+      const failure = await failed(entry(context));
+      expect({ code: failure?.code, cancelled: failure?.cancelled, outcome: (failure?.progress as { outcome?: string } | null)?.outcome }).toEqual({ code: "precondition_failed", cancelled: true, outcome: "not_sent" });
+      expect([reads(unit).length, sets(unit).length]).toEqual([1, 0]);
+    }
+    // Before a numeric and a text write with no prerequisite read.
+    for (const [id, target, stored] of [
+      ["device.auto-power-off", {}, [numeric("1")]],
+      ["channel.name", { channel: 1 }, [text("Lead")]],
+    ] as const) {
+      const unit = new Unit();
+      const context = new OperationContext(unit, "URX44V");
+      context.guardWrites({ stop: "precondition_failed" });
+      const failure = await failed(writeStoredValues(context, id, target, stored));
+      expect({ code: failure?.code, cancelled: failure?.cancelled }, id).toEqual({ code: "precondition_failed", cancelled: true });
+      expect(unit.calls, id).toEqual([]);
+    }
+    // Before each knob component: the steps accepted before it kept, the rest unsent.
+    for (const before of [0, 1, 2]) {
+      const unit = new FakeTransport();
+      const context = new OperationContext(unit, "URX44");
+      const { guard: own, latch } = guard();
+      context.guardWrites(own);
+      unit.setText = (address, value, request) => {
+        unit.calls.push({ method: "setText", address, value, ticket: request.requestTicket });
+        if (unit.calls.length === before) latch();
+        return Promise.resolve(accepted);
+      };
+      if (before === 0) latch();
+      const failure = await failed(writeStoredValues(context, "knob.assignment", { bank: 1, knob: "a" }, [text("No Assign"), text("Screen"), text("")]));
+      expect(failure?.cancelled, `${before}`).toBe(true);
+      expect((failure?.progress as { steps: { outcome: string }[] }).steps.map((step) => step.outcome), `${before}`).toEqual(["accepted", "accepted", "accepted"].map((outcome, index) => (index < before ? outcome : "not_sent")));
+      expect(unit.calls.length, `${before}`).toBe(before);
+    }
+    // The transport's own refusal before sending is no cancellation.
+    const refusing = new FakeTransport().script("setNumeric", { kind: "failure", failure: { kind: "cause", code: "precondition_failed", phase: "admission" }, evidence: { state: "not_sent" } });
+    const own = await failed(writeStoredValues(new OperationContext(refusing, "URX44V"), "device.auto-power-off", {}, [numeric("1")]));
+    expect({ code: own?.code, cancelled: own?.cancelled }).toEqual({ code: "precondition_failed", cancelled: undefined });
+  });
+
   it("fix the address and the values of a device setting's write back at the call, before its prerequisite reads", async () => {
     for (const model of MODELS) {
       for (const id of ["device.sample-rate", "device.follow-usb"] as const) {
