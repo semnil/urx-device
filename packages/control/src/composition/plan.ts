@@ -147,6 +147,12 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
     const at = locate?.(model, target).at;
     return at !== undefined && SCENE_EXTERNAL.has(at.paramId);
   };
+  /** Whether the file's SSMCS preset at `target` is an empty text. */
+  const emptyPreset = (target: object) => {
+    const locate = (settingHandlers["channel.ssmcs.preset"] as { locate?: (model: string, target: object) => { at: { paramId: number; x: string; y: string } } }).locate;
+    const at = locate?.(model, target).at;
+    return at !== undefined && urxfValue(chunk, at.paramId, Number(at.x), Number(at.y)) === "";
+  };
   /** Whether the file holds no value of the parameter `setting` stores at `target` (a file before System 1.5). */
   const absent = (setting: SettingId, target: object) => {
     const locate = (settingHandlers[setting] as { locate?: (model: string, target: object) => { at: { paramId: number; x: string } } }).locate;
@@ -199,6 +205,12 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
         }
         // A holder whose file selector is none takes no On/Off: its stored switch is neither required nor sent (F18-X-A).
         if (INSERT_ON.has(setting) && value(setting === "channel.insert-fx.on" ? "channel.insert-fx.type" : "bus.insert-fx.type", target) === "none") {
+          continue;
+        }
+        // An empty SSMCS preset in a bank the file does not select, as a channel never set to SSMCS holds it, is that
+        // bank's omission, not a refused file (the operator's answer of 2026-11-30); an empty one in use is refused.
+        if (setting === "channel.ssmcs.preset" && emptyPreset(target) && value("channel.processing-mode", target) !== "ssmcs") {
+          omit(setting, target, "inactive_bank");
           continue;
         }
         // A setting a file before System 1.5 lacks altogether is omitted, not refused (K36-4).
