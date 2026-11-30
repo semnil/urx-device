@@ -52,6 +52,8 @@ function atDelivery<T>(record: T): T {
 export interface WriteGuard {
   /** The latched stop, once there is one; it never clears. */
   readonly stop: OperationCause | undefined;
+  /** Told each setting write the send boundary admits, with its address and value, right before it is handed over. */
+  sending?(address: ParameterAddress, value: string): void;
 }
 
 let moments = 0;
@@ -182,11 +184,13 @@ export class OperationContext {
 
   async setNumeric(address: ParameterAddress, value: I64Text): Promise<NativePostResult> {
     this.#checkWriteGuard();
+    this.#sending(address, value);
     return (await this.#issue((request) => this.transport.setNumeric(address, value, request), validatePost)).record;
   }
 
   async setText(address: ParameterAddress, value: string): Promise<NativePostResult> {
     this.#checkWriteGuard();
+    this.#sending(address, value);
     return (await this.#issue((request) => this.transport.setText(address, value, request), validatePost)).record;
   }
 
@@ -209,6 +213,10 @@ export class OperationContext {
    * as the operation's cancellation, with its first stopping cause where
    * guards latched in turn.
    */
+  #sending(address: ParameterAddress, value: string): void {
+    for (const guard of this.#writeGuards) guard.sending?.(address, value);
+  }
+
   #checkWriteGuard(): void {
     for (const guard of this.#writeGuards) {
       const stop = guard.stop;

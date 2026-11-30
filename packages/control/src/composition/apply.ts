@@ -284,15 +284,21 @@ function isHead(step: PlannedStep): boolean {
 export const ANNOUNCEMENT_WAIT_MS = 300;
 
 /**
- * The heads the import sent and has not yet seen announced (K36-9): a
- * dependent step's `settle` waits for each one's notification of its own
- * address, for at most ANNOUNCEMENT_WAIT_MS from its send, timed by the
- * transport's `delay`, and then forgets them: announced or past the bound, a
- * read then answers what the unit took.
+ * The heads the import sent and has not yet seen announced (K36-9). While a
+ * head's step runs (`expect`), each write it sends to one of its addresses
+ * is noted at the send boundary, with the value sent, and its bound starts
+ * there: the transport's delay of ANNOUNCEMENT_WAIT_MS. A dependent step's
+ * `settle` waits for each one until a numeric notification of its address
+ * with the value sent, or its bound, and then forgets them: announced or
+ * past the bound, a read then answers what the unit took. The reads a head's
+ * own write makes first, and a notification before its send or of another
+ * value, do not end a wait.
  */
-class Announcements {
-  readonly #pending = new Map<string, { readonly sentAt: number; heard: boolean; wake: () => void; readonly heardNow: Promise<void> }>();
+class Announcements implements WriteGuard {
+  readonly stop = undefined;
+  readonly #pending = new Map<string, { readonly value: string; heard: boolean; wake: () => void; readonly heardNow: Promise<void>; readonly bound: Promise<void> }>();
   readonly #delay: (ms: number) => Promise<void>;
+  #expected = new Set<string>();
 
   constructor(delay: (ms: number) => Promise<void>) {
     this.#delay = delay;
@@ -308,33 +314,36 @@ class Announcements {
     return [...seen.values()];
   }
 
-  /** Each address a head's write sends to, from now, before it is sent: a notification that answers it first counts. */
-  sent(addresses: readonly ParameterAddress[]): void {
-    for (const at of addresses) {
-      let wake = () => {};
-      const heardNow = new Promise<void>((resolve) => {
-        wake = resolve;
-      });
-      this.#pending.set(addressKey(at), { sentAt: Date.now(), heard: false, wake, heardNow });
-    }
+  /** The addresses the running head's write sends to; none once it is done. */
+  expect(addresses: readonly ParameterAddress[]): void {
+    this.#expected = new Set(addresses.map(addressKey));
   }
 
-  /** A notification of a pending head's address announces it. */
+  /** A head's write at its send: its bound starts now, and a later notification of this value announces it. */
+  sending(address: ParameterAddress, value: string): void {
+    const key = addressKey(address);
+    if (!this.#expected.has(key)) return;
+    let wake = () => {};
+    const heardNow = new Promise<void>((resolve) => {
+      wake = resolve;
+    });
+    this.#pending.set(key, { value, heard: false, wake, heardNow, bound: this.#delay(ANNOUNCEMENT_WAIT_MS) });
+  }
+
+  /** A numeric notification of a pending head's address with the value it sent announces it. */
   deliver(notification: TransportNotification): void {
-    if (notification.kind !== "numeric" && notification.kind !== "text") return;
+    if (notification.kind !== "numeric") return;
     const entry = this.#pending.get(addressKey(notification.address));
-    if (entry !== undefined && !entry.heard) {
+    if (entry !== undefined && !entry.heard && notification.value === entry.value) {
       entry.heard = true;
       entry.wake();
     }
   }
 
-  /** Waits for every pending head's announcement, each to its own bound, then forgets them. */
+  /** Waits for every pending head's announcement or its bound, then forgets them. */
   async settle(): Promise<void> {
     for (const entry of this.#pending.values()) {
-      const left = ANNOUNCEMENT_WAIT_MS - (Date.now() - entry.sentAt);
-      if (entry.heard || left <= 0) continue;
-      await Promise.race([entry.heardNow, this.#delay(left)]);
+      if (!entry.heard) await Promise.race([entry.heardNow, entry.bound]);
     }
     this.#pending.clear();
   }
@@ -468,6 +477,7 @@ async function run(context: OperationContext, plan: CurrentPlan, results: StepRe
   // the rate alone.
   const delay = context.transport.delay?.bind(context.transport);
   const announcements = dryRun || delay === undefined ? undefined : new Announcements(delay);
+  if (announcements !== undefined) context.guardWrites(announcements);
   const rate = await watchRate(context, plan.fileRate, record, fileRate.length > 0, announcements === undefined ? [] : Announcements.addresses(plan), announcements);
   let cleanup: string | null;
   try {
@@ -523,9 +533,10 @@ async function runSteps(
       } else {
         // A step that reads a prerequisite first waits for the heads sent before it to be announced (K36-9).
         if (DEPENDENTS.has(step.setting)) await announcements?.settle();
-        if (isHead(step)) announcements?.sent(writeAddressesOf(plan.model, step.setting, step.target));
+        // A head's write is noted at its send boundary, after any read it makes first.
+        announcements?.expect(isHead(step) ? writeAddressesOf(plan.model, step.setting, step.target) : []);
         // A required instance's step writes that instance alone (O11); others the whole write.
-        const written = await writeSettingComponent(context, step.component, ...args);
+        const written = await writeSettingComponent(context, step.component, ...args).finally(() => announcements?.expect([]));
         results[index] = { ...step, planned: written.planned, outcome: "accepted", error: null, unverified: [] };
       }
     } catch (error) {
