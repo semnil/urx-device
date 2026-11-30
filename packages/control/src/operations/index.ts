@@ -7,7 +7,7 @@ export { marksOf, OperationFailureError, operationFailureOf } from "./failure.js
 export type { LaterCause, OperationCause, OperationFailure, OperationPhase } from "./failure.js";
 export { validateNameRead, validateNumericRead, validatePost, validateTextRead } from "./native.js";
 export type * from "./native.js";
-export { decodeFileSetting, dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, readStoredValues, settingHandlers, storedValueDecoder, validateSetting, writeAddressesOf, writeSetting, writeStoredValues } from "./registry.js";
+export { decodeFileSetting, dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, readStoredValues, settingHandlers, storedValueDecoder, validateSetting, writeAddressesOf, writeComponentsOf, writeSetting, writeStoredValues } from "./registry.js";
 export type { HeldValue, StoredAddress, StoredKind, StoredValue } from "./rules.js";
 export type { DecimalWriteArgs, ReadHandler, SettingHandlers, WriteHandler } from "./registry.js";
 export type * from "./results.js";

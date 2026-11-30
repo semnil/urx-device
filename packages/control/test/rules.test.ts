@@ -3,6 +3,7 @@ import { type SelectorRule } from "../src/catalog/rules.js";
 import { validateSetting } from "../src/operations/registry.js";
 import { dryRunSetting } from "../src/operations/registry.js";
 import { dryRunSettingAfter } from "../src/operations/registry.js";
+import { busRuleSetting } from "../src/operations/rules.js";
 import { describe, expect, it } from "vitest";
 import { MONO_CHANNELS, STEREO_CHANNELS } from "../src/catalog/channels.js";
 import { BASIC_RULES } from "../src/catalog/basic-rules.js";
@@ -258,23 +259,23 @@ describe("every read-only setting exposes no write path", () => {
   });
 
   it("sends nothing from a direct write to a target whose write is unbound", async () => {
-    // The MIX name and color: a write of the representative does not move the partner (F03-G).
-    for (const [id, target, value] of [
-      ["bus.name", { bus: "mix-1" }, "AB"],
-      ["bus.color", { bus: "mix-2" }, "red"],
-    ] as const) {
-      for (const model of ["URX22", "URX44", "URX44V"] as const) {
-        const none = new FakeTransport();
-        const handler = (settingHandlers as unknown as Record<string, { write: (c: OperationContext, t: unknown, v: unknown) => Promise<unknown> }>)[id];
-        const code = await Promise.resolve()
-          .then(() => handler?.write(new OperationContext(none, model), target, value))
-          .then(
+    // No catalog target's write is unbound now that the MIX name and color write both instances (F03-G); a rule built here keeps the case.
+    const unbound = busRuleSetting<string>({
+      target: "bus",
+      known: ["mix-1"],
+      address: { "mix-1": { paramId: 900, y: 0, write: false } },
+      value: { kind: "choice", choices: ["a", "b"] },
+    });
+    for (const model of ["URX22", "URX44", "URX44V"] as const) {
+      const none = new FakeTransport();
+      const code = await Promise.resolve()
+        .then(() => unbound.write(new OperationContext(none, model), { bus: "mix-1" }, "a"))
+        .then(
           () => "accepted",
           (error: unknown) => operationFailureOf(error)?.code,
         );
-        expect(code, `${model} ${id}`).toBe("unsupported_operation");
-        expect(none.calls, `${model} ${id}`).toEqual([]);
-      }
+      expect(code, model).toBe("unsupported_operation");
+      expect(none.calls, model).toEqual([]);
     }
   });
 });

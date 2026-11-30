@@ -4,8 +4,10 @@
 // the STREAM identity another slot (y 1). MIX on, fader, balance and type and
 // the STREAM name and color write the representative once on the models in
 // PARTNER_FOLLOWS, where the partner follows natively (F03-G). A MIX name or
-// color write does not move the partner, so it stays unbound on every model.
-// The channel STEREO assignment is a channel setting.
+// color write does not move the partner (measured on URX22 and URX44V with
+// System 1.5.0.1; URX44 is taken to behave as URX44V, unconfirmed there), so
+// it writes the representative and then the partner, on every model. The
+// channel STEREO assignment is a channel setting.
 
 import { CHANNEL_COLORS, FADER_LEVEL_RULE, NAME_MAX_CODE_POINTS, PAN_RULE } from "./channels.js";
 import { frozen } from "./frozen.js";
@@ -15,7 +17,7 @@ import type { BusSettingRule, ChannelSettingRule, ValueRule, WriteGate } from ".
 export const BUS_TOKENS = frozen(["stereo", "mix-1", "mix-2", "fx-1", "fx-2", "stream", "monitor-1", "monitor-2"] as const);
 
 type Bus = (typeof BUS_TOKENS)[number];
-type At = { paramId: number; y: number; write: WriteGate };
+type At = { paramId: number; y: number; write: WriteGate; writes?: readonly number[] };
 
 /** STEREO and FX master settings are single; MIX ones single only where `mixWrite`. */
 function master(stereo: number, mix: number, fx: number, mixWrite: WriteGate): { [B in Bus]?: At } {
@@ -64,8 +66,8 @@ export const BUS_RULES = frozen({
   "bus.name": bus(
     {
       stereo: { paramId: 494, y: 0, write: true },
-      "mix-1": { paramId: 584, y: 0, write: false },
-      "mix-2": { paramId: 584, y: 2, write: false },
+      "mix-1": { paramId: 584, y: 0, write: true, writes: [0, 1] },
+      "mix-2": { paramId: 584, y: 2, write: true, writes: [2, 3] },
       "fx-1": { paramId: 333, y: 0, write: true },
       "fx-2": { paramId: 333, y: 1, write: true },
       stream: { paramId: 702, y: 0, write: PARTNER_FOLLOWS },
@@ -75,8 +77,8 @@ export const BUS_RULES = frozen({
   "bus.color": bus(
     {
       stereo: { paramId: 496, y: 0, write: true },
-      "mix-1": { paramId: 586, y: 0, write: false },
-      "mix-2": { paramId: 586, y: 2, write: false },
+      "mix-1": { paramId: 586, y: 0, write: true, writes: [0, 1] },
+      "mix-2": { paramId: 586, y: 2, write: true, writes: [2, 3] },
       "fx-1": { paramId: 335, y: 0, write: true },
       "fx-2": { paramId: 335, y: 1, write: true },
       stream: { paramId: 704, y: 0, write: PARTNER_FOLLOWS },

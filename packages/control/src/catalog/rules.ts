@@ -255,8 +255,10 @@ export interface SendSettingRule {
 /**
  * A bus setting: the target names one bus token. A known bus without an
  * address has no such field (unsupported); `write` is false where the design
- * leaves the write unbound (under F03-G, where one write of the
- * representative does not move its partner).
+ * leaves the write unbound. Where one write of the representative does not
+ * move its partner, `writes` lists the y of each required instance write
+ * in order, the representative first (F03-G's measured exception): a write
+ * sends each, as an O11 composite of `instance-N` steps.
  */
 export interface BusSettingRule {
   readonly target: "bus";
@@ -264,7 +266,14 @@ export interface BusSettingRule {
   /** Undefined for a known bus without the setting. */
   readonly address: {
     readonly [bus: string]:
-      | { readonly paramId: number; readonly y: number; readonly write: WriteGate; readonly value?: ValueRule }
+      | {
+          readonly paramId: number;
+          readonly y: number;
+          readonly write: WriteGate;
+          readonly value?: ValueRule;
+          /** The y of each required instance write, in order, `y` first; absent: the one write at `y`. */
+          readonly writes?: readonly number[];
+        }
       | undefined;
   };
   /** The value rule; an address entry's own `value` replaces it for that bus. */

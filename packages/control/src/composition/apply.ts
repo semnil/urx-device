@@ -16,7 +16,7 @@ import type { ParameterAddress, TransportNotification, TransportOperation, Trans
 import { OperationFailureError, operationFailureOf } from "../operations/failure.js";
 import { cleanupFailureOf } from "../operations/lifecycle.js";
 import { DEVICE_RULES } from "../catalog/device.js";
-import { dryRunSettingAfter, readSetting, writeSetting, type WriteArgs } from "../operations/registry.js";
+import { dryRunSettingAfter, readSetting, writeSettingComponent, type WriteArgs } from "../operations/registry.js";
 import { codecOf } from "../operations/rules.js";
 import type { UnverifiedCondition, WriteOutcome } from "../operations/results.js";
 import { PendingEffects } from "./effects.js";
@@ -403,7 +403,8 @@ async function runSteps(
         results[index] = { ...step, planned: planned.planned, outcome: "not_sent", error: null, unverified: [...before, ...planned.unverified] };
         pending.add(step);
       } else {
-        const written = await writeSetting(context, ...args);
+        // A required instance's step writes that instance alone (O11); others the whole write.
+        const written = await writeSettingComponent(context, step.component, ...args);
         results[index] = { ...step, planned: written.planned, outcome: "accepted", error: null, unverified: [] };
       }
     } catch (error) {
