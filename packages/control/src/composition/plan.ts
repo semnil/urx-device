@@ -123,6 +123,10 @@ const READ_WIDER: ReadonlySet<SettingId> = new Set<SettingId>(["channel.hpf.freq
  * `scene` scope, what a device scene does not store is a scope exclusion (K36-7).
  */
 export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_ITEM_LIMIT, scope: CurrentScope = "all"): CurrentPlan {
+  // A limit or scope the plan cannot take is refused, not read as the whole import.
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || (scope !== "all" && scope !== "scene")) {
+    invalid();
+  }
   const chunk = file.current;
   const steps: PlannedStep[] = [];
   const omissions: Omission[] = [];

@@ -17,7 +17,7 @@ import * as operations from "../src/operations/index.js";
 import { ConsoleLockGuard } from "../src/operations/console-lock.js";
 import { OperationContext } from "../src/operations/context.js";
 import { OperationFailureError, operationFailureOf } from "../src/operations/failure.js";
-import { settingHandlers, validateSetting, type WriteArgs } from "../src/operations/registry.js";
+import { settingHandlers, validateSetting, writeSetting, type WriteArgs } from "../src/operations/registry.js";
 import { codecOf } from "../src/operations/rules.js";
 import type { TransportNotification } from "../src/operations/transport.js";
 import { FakeTransport } from "./fake-transport.js";
@@ -336,30 +336,72 @@ describe("CURRENT composition (K36, F18)", () => {
     }
   });
 
-  it("leave out under the Scene only scope what a device scene does not store, as scope exclusions, and nothing else (K36-7)", () => {
-    const address = (setting: string, target: object) =>
-      ((settingHandlers as unknown as Record<string, { locate?: Locate }>)[setting]?.locate?.(model0, target)?.at.paramId ?? -1);
-    let model0: Model = "URX22";
+  it("leave out under the Scene only scope what a device scene does not store, as scope exclusions, and nothing else (K36-7)", async () => {
+    // The scene boundary since System 1.5, written out here apart from the implementation's table: MONITOR 1/2,
+    // the PHONES levels, the oscillator, the STREAMING delay's frame rate, the CUE Mode and the recorder sources.
+    const outsideScene = (model: Model): string[] => {
+      const of = (setting: string, keep: (target: Record<string, unknown>) => boolean = () => true) =>
+        (targetsOf((settingDefinitions as Record<string, SettingDefinitionBase>)[setting]?.rule as never, model) as Record<string, unknown>[])
+          .filter(keep)
+          .map((target) => key(setting as SettingId, target));
+      const monitor = (target: Record<string, unknown>) => `${target.bus}`.startsWith("monitor-");
+      return [
+        ...["bus.on", "bus.fader", "bus.source", "bus.mono", "bus.cue-interrupt"].flatMap((setting) => of(setting, monitor)),
+        ...of("output.level", (target) => `${target.output}`.startsWith("phones-")),
+        ...["oscillator.mode", "oscillator.frequency", "oscillator.level", "oscillator.burst-width", "oscillator.burst-interval", "oscillator.assign"].flatMap((setting) => of(setting)),
+        ...of("bus.delay.frame-rate"),
+        ...of("cue.mode"),
+        ...(model === "URX22" ? [] : of("recorder.source")),
+      ];
+    };
     for (const model of models) {
-      model0 = model;
-      const file = synthesize(model);
+      // MONITOR 1/2's sources at a STEREO lane, which their write takes, so the whole import writes them.
+      const lanes: Record<string, number> = {};
+      for (const [y, bus] of [[0, "monitor-1"], [1, "monitor-2"]] as const) {
+        for (const [paramId, side] of [[719, "left"], [720, "right"]] as const) {
+          const unit = new FakeTransport().script("setNumeric", { kind: "success", value: null, evidence: { state: "accepted" } });
+          await writeSetting(new OperationContext(unit, model), ...(["bus.source", { bus, side }, `stereo-${side}`] as unknown as WriteArgs));
+          lanes[`${paramId}:${y}`] = Number(unit.calls[0]?.value);
+        }
+      }
+      const file = synthesize(model, lanes);
       const all = planCurrent(file, model);
       const scene = planCurrent(file, model, PLAN_ITEM_LIMIT, "scene");
-      const outside = (entry: { setting: string; target: object }) => SCENE_EXTERNAL.has(address(entry.setting, entry.target));
-      // Every step the whole import has outside the scene becomes an omission; every other step stays, in order.
-      expect(scene.steps, model).toEqual(all.steps.filter((step) => !outside(step)));
-      const moved = all.steps.filter(outside).map((step) => ({ setting: step.setting, target: step.target, component: step.component, reason: "excluded_by_scope" }));
-      expect(moved.length, model).toBeGreaterThan(0);
-      for (const omission of moved) expect(scene.omissions, `${model} ${omission.setting}`).toContainEqual(omission);
-      // MONITOR, PHONES, the oscillator, the frame rate, CUE Mode and (on the recorder models) the recorder sources.
-      const settings = new Set<string>(moved.map((each) => each.setting));
-      for (const setting of ["bus.on", "bus.fader", "bus.mono", "bus.cue-interrupt", "output.level", "oscillator.level", "oscillator.assign", "bus.delay.frame-rate", "cue.mode"]) {
-        expect(settings.has(setting), `${model} ${setting}`).toBe(true);
+      const expected = new Set(outsideScene(model));
+      const keyOf = (entry: { setting: SettingId; target: object }) => key(entry.setting, entry.target);
+      expect(all.steps.filter((step) => step.setting === "bus.source" && expected.has(keyOf(step))).length, model).toBe(4);
+      // Every other step stays, with its value, in order; none outside the scene is a step.
+      expect(scene.steps, model).toEqual(all.steps.filter((step) => !expected.has(keyOf(step))));
+      // Each target outside the scene is one excluded_by_scope omission, whatever the whole import made of it.
+      for (const target of expected) {
+        expect(scene.omissions.filter((o) => keyOf(o) === target).map((o) => o.reason), `${model} ${target}`).toEqual(["excluded_by_scope"]);
       }
-      expect(settings.has("recorder.source"), model).toBe(model !== "URX22");
-      // A STEREO or MIX master is in the scene.
+      // The exported table names those addresses, the oscillator's On, the rate and Track Count, and no other.
+      const paramIds = new Set([...expected].map((entry) => {
+        const [setting, target] = [entry.slice(0, entry.indexOf(" ")), JSON.parse(entry.slice(entry.indexOf(" ") + 1)) as object];
+        return ((settingHandlers as unknown as Record<string, { locate: Locate }>)[setting]?.locate(model, target) as { at: { paramId: number } }).at.paramId;
+      }));
+      for (const extra of [710, 766, 839, ...(model === "URX22" ? [736] : [])]) paramIds.add(extra);
+      expect([...SCENE_EXTERNAL].sort((a, b) => a - b), model).toEqual([...paramIds].sort((a, b) => a - b));
+      // A STEREO master and STREAMING's delay time are in the scene.
       expect(scene.steps.some((s) => s.setting === "bus.on" && (s.target as { bus: string }).bus === "stereo"), model).toBe(true);
+      expect(scene.steps.some((s) => s.setting === "bus.delay.time"), model).toBe(true);
     }
+  });
+
+  it("refuse a scope or a limit it cannot take, with no plan", () => {
+    const file = synthesize("URX22");
+    for (const [limit, scope] of [
+      [PLAN_ITEM_LIMIT, "scene-only"],
+      [PLAN_ITEM_LIMIT, ""],
+      [PLAN_ITEM_LIMIT, null],
+      ["scene", undefined],
+      [0, "all"],
+      [1.5, "all"],
+    ] as const) {
+      expect(() => planCurrent(file, "URX22", limit as never, scope as never), `${String(limit)} ${String(scope)}`).toThrow(/invalid_input/);
+    }
+    expect(planCurrent(file, "URX22", PLAN_ITEM_LIMIT, "all")).toEqual(planCurrent(file, "URX22"));
   });
 
   it("write the oscillator the file stores in phase 8, its level before its destinations, and omit its On (K36-6)", () => {
