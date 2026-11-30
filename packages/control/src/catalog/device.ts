@@ -36,7 +36,10 @@ export const DEVICE_RULES = frozen({
     ...device(766, { kind: "numeric-set", unit: "Hz", values: [44100, 48000, 88200, 96000, 176400, 192000] }),
     writePrerequisites: [FOLLOW_USB_OFF, RECORDER_STOPPED],
   },
-  "device.follow-usb": { ...device(848, { kind: "switch" }), writePrerequisites: [RECORDER_STOPPED] },
+  // Written with no recorder prerequisite (F11-C-A): a write while the unit recorded or played was answered, and
+  // recording or playback went on at the same rate. Measured on URX44V with System 1.5.0.1, the recorder recording and
+  // playing; URX44 is taken to behave as URX44V, unconfirmed there.
+  "device.follow-usb": device(848, { kind: "switch" }),
   // Read only: no set, unlock or password operation.
   "device.console-lock": device(895, { kind: "switch" }),
 } as const satisfies Record<string, DeviceSettingRule>);
