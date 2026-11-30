@@ -155,6 +155,21 @@ export const PHASES: readonly { readonly phase: number; readonly settings: reado
  */
 export type OmissionReason = "excluded_by_scope" | "not_writable" | "inactive_bank" | "device_controlled" | "absent_from_file" | "outside_write_range";
 
+/**
+ * What a CURRENT import writes (K36-7): every included setting (`all`), or
+ * only those a device scene stores (`scene`, the unit's Scene only scope).
+ */
+export type CurrentScope = "all" | "scene";
+
+/**
+ * The parameters a device scene leaves as they are (the boundary since
+ * System 1.5): MONITOR 1/2's On, level, source, CUE interrupt and mono, the
+ * PHONES levels, the oscillator, the STREAMING delay's frame rate, the CUE
+ * Mode, the recorder sources and Track Count, and the sample rate. Under
+ * the `scene` scope their settings are `excluded_by_scope` omissions.
+ */
+export const SCENE_EXTERNAL: ReadonlySet<number> = new Set([710, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 722, 723, 724, 725, 736, 766, 830, 839, 897]);
+
 /** Settings outside CURRENT coverage (L3, L4, F12-I, F18 and runtime state), with the reason they are reported under. */
 export const EXCLUDED: Readonly<Partial<Record<SettingId, OmissionReason>>> = {
   "input.clip-safe-active": "not_writable",

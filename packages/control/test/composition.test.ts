@@ -8,7 +8,7 @@ import type { Model } from "../src/catalog/models.js";
 import { settingDefinitions, type SettingDefinitionBase, type SettingId } from "../src/catalog/settings.js";
 import type { UrxfChunk, UrxfFile } from "../src/catalog/urxf.js";
 import { applyCurrent } from "../src/composition/apply.js";
-import { EXCLUDED, PHASES } from "../src/composition/coverage.js";
+import { EXCLUDED, PHASES, SCENE_EXTERNAL } from "../src/composition/coverage.js";
 import { deviceDriven, fxParameterOrder, insertParameterOrder, k36Order } from "../src/composition/order.js";
 import { PendingEffects } from "../src/composition/effects.js";
 import { PLAN_ITEM_LIMIT, planCurrent } from "../src/composition/plan.js";
@@ -333,6 +333,32 @@ describe("CURRENT composition (K36, F18)", () => {
       expect(size, model).toBeLessThanOrEqual(PLAN_ITEM_LIMIT);
       expect(() => planCurrent(file, model, size), model).not.toThrow();
       expect(() => planCurrent(file, model, size - 1), model).toThrow(/invalid_input/);
+    }
+  });
+
+  it("leave out under the Scene only scope what a device scene does not store, as scope exclusions, and nothing else (K36-7)", () => {
+    const address = (setting: string, target: object) =>
+      ((settingHandlers as unknown as Record<string, { locate?: Locate }>)[setting]?.locate?.(model0, target)?.at.paramId ?? -1);
+    let model0: Model = "URX22";
+    for (const model of models) {
+      model0 = model;
+      const file = synthesize(model);
+      const all = planCurrent(file, model);
+      const scene = planCurrent(file, model, PLAN_ITEM_LIMIT, "scene");
+      const outside = (entry: { setting: string; target: object }) => SCENE_EXTERNAL.has(address(entry.setting, entry.target));
+      // Every step the whole import has outside the scene becomes an omission; every other step stays, in order.
+      expect(scene.steps, model).toEqual(all.steps.filter((step) => !outside(step)));
+      const moved = all.steps.filter(outside).map((step) => ({ setting: step.setting, target: step.target, component: step.component, reason: "excluded_by_scope" }));
+      expect(moved.length, model).toBeGreaterThan(0);
+      for (const omission of moved) expect(scene.omissions, `${model} ${omission.setting}`).toContainEqual(omission);
+      // MONITOR, PHONES, the oscillator, the frame rate, CUE Mode and (on the recorder models) the recorder sources.
+      const settings = new Set<string>(moved.map((each) => each.setting));
+      for (const setting of ["bus.on", "bus.fader", "bus.mono", "bus.cue-interrupt", "output.level", "oscillator.level", "oscillator.assign", "bus.delay.frame-rate", "cue.mode"]) {
+        expect(settings.has(setting), `${model} ${setting}`).toBe(true);
+      }
+      expect(settings.has("recorder.source"), model).toBe(model !== "URX22");
+      // A STEREO or MIX master is in the scene.
+      expect(scene.steps.some((s) => s.setting === "bus.on" && (s.target as { bus: string }).bus === "stereo"), model).toBe(true);
     }
   });
 
