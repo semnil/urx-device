@@ -2,14 +2,14 @@
 // single numeric read decoded with its receipt time, and a single write
 // reported with its actual outcome (K3, K34, W1).
 
-import type { I64Text } from "../catalog/i64.js";
+import { isI64Text, type I64Text } from "../catalog/i64.js";
 import type { ChannelName } from "../catalog/settings.js";
 import { isModel, type Model } from "../catalog/models.js";
 import type { OperationContext, Received } from "./context.js";
 import { marksOf, OperationFailureError, type OperationCause } from "./failure.js";
 import type { NativeFailure, NativePostResult, NativeReadResult, PostEvidence } from "./native.js";
 import type { Reading, WriteOutcome, WritePlan, WriteProgress, WriteResult } from "./results.js";
-import type { StoredKind, StoredValue } from "./rules.js";
+import type { StoredAddress, StoredKind, StoredValue } from "./rules.js";
 import type { ParameterAddress } from "./transport.js";
 
 export function refuse(code: OperationCause): never {
@@ -72,8 +72,16 @@ function decoded<V>(value: V | undefined, observedAt: string): Reading<V> {
   return { value, observedAt };
 }
 
-/** The raw value of one numeric read and its receipt time (a prerequisite read). */
-export function readRawValue(context: OperationContext, at: ParameterAddress): Promise<{ raw: I64Text; observedAt: string }> {
+/** Refuses a request once the operation has stopped, with its first stopping cause: nothing more is handed over. */
+function unlessStopped(context: OperationContext): void {
+  if (context.stopping !== undefined) {
+    throw new OperationFailureError({ code: context.stopping, phase: "preparation", progress: null });
+  }
+}
+
+/** The raw value of one numeric read and its receipt time (a prerequisite read), not made once the operation has stopped. */
+export async function readRawValue(context: OperationContext, at: ParameterAddress): Promise<{ raw: I64Text; observedAt: string }> {
+  unlessStopped(context);
   return readValue(context, context.getNumeric(at));
 }
 
@@ -99,9 +107,11 @@ export async function readTextDecoded<V>(
 /**
  * The value stored at `at` as the unit returns it, undecoded (a write
  * back): a number, a string, or a name as its text or its numeric preset
- * index.
+ * index. Not read once the operation has stopped.
  */
 export async function readStored(context: OperationContext, at: ParameterAddress, kind: StoredKind): Promise<StoredValue> {
+  // Not made once the operation has stopped, as a prerequisite read is not.
+  unlessStopped(context);
   if (kind === "numeric") {
     return Object.freeze({ kind: "numeric", value: (await readValue(context, context.getNumeric(at))).raw });
   }
@@ -110,6 +120,30 @@ export async function readStored(context: OperationContext, at: ParameterAddress
   }
   const { raw } = await readValue(context, context.getName(at));
   return Object.freeze({ kind: raw.kind === "text" ? "text" : "numeric", value: raw.value });
+}
+
+/**
+ * `given` checked against `addresses` and copied, before any request: one
+ * plain value per address, of the kind it stores (a name's text as text). A
+ * numeric preset index for a name address is unsupported, as the unit
+ * refuses it; anything else that does not fit is invalid.
+ */
+export function checkedStored(addresses: readonly StoredAddress[], given: unknown): readonly StoredValue[] {
+  if (!Array.isArray(given) || given.length !== addresses.length) {
+    return refuse("invalid_input");
+  }
+  return Object.freeze(
+    addresses.map(({ kind }, index) => {
+      const own = targetOf<{ kind?: unknown; value?: unknown }>(given[index], ["kind", "value"]);
+      if (own.kind === "numeric" && isI64Text(own.value)) {
+        return kind === "numeric" ? Object.freeze({ kind: "numeric" as const, value: own.value }) : refuse(kind === "name" ? "unsupported_operation" : "invalid_input");
+      }
+      if (own.kind === "text" && typeof own.value === "string" && kind !== "numeric") {
+        return Object.freeze({ kind: "text" as const, value: own.value });
+      }
+      return refuse("invalid_input");
+    }),
+  );
 }
 
 /**

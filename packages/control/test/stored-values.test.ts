@@ -2,8 +2,9 @@
 // as the unit returns them (readStoredValues, writeStoredValues): the same
 // addresses as writeAddressesOf, each with the kind of value its read takes;
 // the setting's own read or write prerequisites first, refusing as they do,
-// then one request per address, nothing decoded or planned; every value
-// checked before any request, a name's numeric preset index refused as the
+// then one request per address, nothing decoded or planned and nothing sent
+// once the operation has stopped; every value checked and copied by the
+// handler before any request, a name's numeric preset index refused as the
 // unit refuses it, and the accepted steps kept when a later one fails.
 
 import { describe, expect, it } from "vitest";
@@ -273,6 +274,82 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
     // A value is checked before the prerequisites: no selector read either.
     expect((await failed(writeStoredValues(context, "bus.fx.parameter", { bus: "fx-2", effect: "mono-delay", parameter: "hpf" }, [text("3")])))?.code).toBe("invalid_input");
     expect(none.calls).toEqual([]);
+  });
+
+  it("check and copy the values in the handler itself before any request, through either entry", async () => {
+    const write = (id: SettingId) => (settingHandlers[id] as unknown as { writeStored: (context: OperationContext, target: unknown, stored: unknown) => Promise<unknown> }).writeStored;
+    const cases: [SettingId, object, unknown, string][] = [
+      ["channel.name", { channel: 1 }, [numeric("0")], "unsupported_operation"],
+      ["bus.name", { bus: "stereo" }, [numeric("0")], "unsupported_operation"],
+      ["channel.fader", { channel: 1 }, [text("0")], "invalid_input"],
+      ["channel.fader", { channel: 1 }, [{ kind: "numeric", value: "1.5" }], "invalid_input"],
+      ["channel.fader", { channel: 1 }, [numeric("1"), numeric("2")], "invalid_input"],
+      ["channel.fader", { channel: 1 }, [], "invalid_input"],
+      ["knob.assignment", { bank: 1, knob: "a" }, [text("No Assign"), numeric("0"), text("")], "invalid_input"],
+      ["bus.fx.parameter", { bus: "fx-2", effect: "mono-delay", parameter: "hpf" }, [text("3")], "invalid_input"],
+      ["bus.geq.on", { bus: "mix-1", side: "left" }, [text("1")], "invalid_input"],
+      ["bus.geq.gain", { bus: "mix-1", side: "left", band: "1000" }, [text("1")], "invalid_input"],
+      ["device.sample-rate", {}, [text("1")], "invalid_input"],
+    ];
+    for (const [id, target, stored, code] of cases) {
+      for (const entry of [(context: OperationContext) => write(id).call(settingHandlers[id], context, target, stored), (context: OperationContext) => writeStoredValues(context, id, target, stored as never)]) {
+        const unit = new Unit();
+        expect(await codeOf(entry(new OperationContext(unit, "URX44V"))), `${id} ${JSON.stringify(stored)}`).toBe(code);
+        expect(unit.calls, `${id} ${JSON.stringify(stored)}`).toEqual([]);
+      }
+    }
+    // The values are fixed when the write is called: a later edit of the caller's values changes neither what is sent nor what is reported.
+    const knob = new Unit();
+    const stored: { kind: "text"; value: string }[] = [{ kind: "text", value: "No Assign" }, { kind: "text", value: "Screen" }, { kind: "text", value: "C" }];
+    knob.setText = (address, value, request) => {
+      knob.calls.push({ method: "setText", address, value, ticket: request.requestTicket });
+      (stored[2] as { value: string }).value = "changed";
+      return Promise.resolve(accepted);
+    };
+    const written = (await write("knob.assignment").call(settingHandlers["knob.assignment"], new OperationContext(knob, "URX44"), { bank: 1, knob: "c" }, stored)) as { steps: { planned: string }[] };
+    expect(knob.calls.map((call) => call.value)).toEqual(["No Assign", "Screen", "C"]);
+    expect(written.steps.map((step) => step.planned)).toEqual(["No Assign", "Screen", "C"]);
+    const rate = new Unit({ "848:0": "0", "836:0": "0" });
+    const rates = [numeric("1")];
+    const pending = writeStoredValues(new OperationContext(rate, "URX44"), "device.sample-rate", {}, rates);
+    (rates as StoredValue[])[0] = numeric("3");
+    await pending;
+    expect(sets(rate)).toEqual(["setNumeric 766:0:0 1"]);
+  });
+
+  it("send no request once the operation has stopped, a prerequisite read included, and keep the first stopping cause", async () => {
+    const cases: [string, string, SettingId, object, Record<string, string>, number][] = [
+      ["a fader", "URX44", "channel.fader", { channel: 1 }, {}, 1],
+      ["an FX-return parameter", "URX44V", "bus.fx.parameter", { bus: "fx-2", effect: "mono-delay", parameter: "hpf" }, selected("fx-2", "mono-delay"), 2],
+      ["a REV-X time", "URX44", "bus.fx.parameter", { bus: "fx-1", effect: "rev-x-hall", parameter: "reverb-time" }, selected("fx-1", "rev-x-hall"), 3],
+      ["an Insert-FX parameter", "URX44", "channel.insert-fx.parameter", { channel: 1, effect: "compander-s", parameter: "attack" }, { "135:0": "1794" }, 5],
+    ];
+    for (const [label, model, id, target, values, requests] of cases) {
+      // Stopped before the first request, and after each one the read makes.
+      for (let after = 0; after < requests; after += 1) {
+        const unit = new Unit(values);
+        const context = new OperationContext(unit, model);
+        const answer = unit.getNumeric.bind(unit);
+        unit.getNumeric = (address, request) => {
+          const answered = answer(address, request);
+          if (unit.calls.length === after) context.cancel("interrupted");
+          return answered;
+        };
+        if (after === 0) context.cancel("interrupted");
+        expect(await codeOf(readStoredValues(context, id, target)), `${label} after ${after}`).toBe("interrupted");
+        expect(unit.calls.length, `${label} after ${after}`).toBe(after);
+      }
+      // Unstopped, the read makes exactly those requests.
+      const unit = new Unit(values);
+      await readStoredValues(new OperationContext(unit, model), id, target);
+      expect(unit.calls.length, label).toBe(requests);
+    }
+    // A write back's prerequisite read is not made either once stopped.
+    const unit = new Unit(selected("fx-2", "mono-delay"));
+    const context = new OperationContext(unit, "URX44V");
+    context.cancel("interrupted");
+    expect(await codeOf(writeStoredValues(context, "bus.fx.parameter", { bus: "fx-2", effect: "mono-delay", parameter: "hpf" }, [numeric("3")]))).toBe("interrupted");
+    expect(unit.calls).toEqual([]);
   });
 
   it("keep the steps accepted before a failed one, leave the rest unsent, and send nothing once a guard stops the write", async () => {

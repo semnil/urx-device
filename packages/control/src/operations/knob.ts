@@ -11,7 +11,7 @@ import { marksOf, OperationFailureError } from "./failure.js";
 import type { CompositeReadProgress, CompositeStep, Reading, WritePlan, WriteProgress, WriteResult } from "./results.js";
 import type { StoredAddress, StoredValue } from "./rules.js";
 import type { ParameterAddress } from "./transport.js";
-import { address, modelOf, readStored, readTextDecoded, refuse, targetOf, writeStoredAt, writeText } from "./setting-io.js";
+import { address, checkedStored, modelOf, readStored, readTextDecoded, refuse, targetOf, writeStoredAt, writeText } from "./setting-io.js";
 
 const rule = KNOB_RULES["knob.assignment"];
 
@@ -129,11 +129,16 @@ export const knobAssignment = {
     return Object.freeze(stored);
   },
   /**
-   * The three strings of `stored` written back as given, any triple
-   * included, in order: one step each, kept and reported as `write` does.
+   * The three strings of `stored`, checked and copied before any request,
+   * written back as given, any triple included, in order: one step each,
+   * kept and reported as `write` does.
    */
-  async writeStored(context: OperationContext, target: unknown, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
+  async writeStored(context: OperationContext, target: unknown, given: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
     const y = slot(context.model, target);
+    const stored = checkedStored(
+      rule.components.map((component) => ({ at: address(component.paramId, y), kind: "text" as const })),
+      given,
+    );
     const steps: CompositeStep[] = rule.components.map((component, index) => {
       const value = (stored[index] as StoredValue).value;
       return { component: component.name, requested: value, planned: value, outcome: "not_sent" as const };

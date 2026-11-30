@@ -39,8 +39,6 @@ import type { OperationContext } from "./context.js";
 import type { ParameterAddress } from "./transport.js";
 import { OperationFailureError } from "./failure.js";
 import type { HeldValue, StoredAddress, StoredValue } from "./rules.js";
-import { isI64Text } from "../catalog/i64.js";
-import { refuse, targetOf } from "./setting-io.js";
 import {
   compAttack,
   compAutoMakeup,
@@ -217,7 +215,7 @@ export interface WriteHandler<K extends SettingId> extends ReadHandler<K> {
   storedAddresses(model: string, target: Target<K>): readonly StoredAddress[];
   /** The values stored there as the unit returns them, after the read's own prerequisites; undecoded. */
   readStored(context: OperationContext, target: Target<K>): Promise<readonly StoredValue[]>;
-  /** `stored`, checked against `storedAddresses`, written back as given after the write's own prerequisites; no plan. */
+  /** `stored`, checked against `storedAddresses` and copied before any request, written back as given after the write's own prerequisites; no plan. */
   writeStored(context: OperationContext, target: Target<K>, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>>;
   /**
    * The plan with the operation's required prerequisite reads, sending no
@@ -520,26 +518,6 @@ export function readStoredValues(context: OperationContext, id: SettingId, targe
   });
 }
 
-/** `stored` checked against `addresses` and copied: one plain value per address, of the kind it stores. */
-function storedPlan(addresses: readonly StoredAddress[], stored: unknown): readonly StoredValue[] {
-  if (!Array.isArray(stored) || stored.length !== addresses.length) {
-    return refuse("invalid_input");
-  }
-  return Object.freeze(
-    addresses.map(({ kind }, index) => {
-      const own = targetOf<{ kind?: unknown; value?: unknown }>(stored[index], ["kind", "value"]);
-      if (own.kind === "numeric" && isI64Text(own.value)) {
-        // A name's numeric preset index: the unit refuses it at a name address.
-        return kind === "numeric" ? Object.freeze({ kind: "numeric" as const, value: own.value }) : refuse(kind === "name" ? "unsupported_operation" : "invalid_input");
-      }
-      if (own.kind === "text" && typeof own.value === "string" && kind !== "numeric") {
-        return Object.freeze({ kind: "text" as const, value: own.value });
-      }
-      return refuse("invalid_input");
-    }),
-  );
-}
-
 /**
  * Writes `stored` back to the addresses a write of `id` at `target` sends
  * to, each value as `readStoredValues` gave it there, in order, with no
@@ -554,8 +532,7 @@ function storedPlan(addresses: readonly StoredAddress[], stored: unknown): reado
 export function writeStoredValues(context: OperationContext, id: SettingId, target: unknown, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
   return settled(() => {
     const handler = writeHandler(id as WritableSettingId, context.model, target) as unknown as WriteHandler<SettingId>;
-    const values = storedPlan(handler.storedAddresses(context.model, target as never), stored);
-    return handler.writeStored(context, target as never, values);
+    return handler.writeStored(context, target as never, stored);
   });
 }
 
