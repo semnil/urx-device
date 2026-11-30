@@ -115,12 +115,14 @@ describe("Recall Safe (F14-S)", () => {
     }
   });
 
-  it("dry-run a column with the selection's read and no write; preview it with no traffic", async () => {
+  it("dry-run a column with the selection's read and no write, and refuse a plan with no traffic, as the value sent depends on that read", async () => {
     const transport = new FakeTransport().script("getNumeric", read("0"));
     const plan = await dryRunSetting(new OperationContext(transport, "URX44V"), ...(["recall-safe.item", { channel: 1, item: "name" }, "on"] as unknown as WriteArgs));
     expect(plan).toMatchObject({ requested: "on", planned: "on", unverified: [] });
     expect(transport.calls.map((call) => call.method)).toEqual(["getNumeric"]);
-    expect(previewSetting("URX44V", ...(["recall-safe.item", { channel: 1, item: "name" }, "off"] as unknown as WriteArgs))).toEqual({ requested: "off", planned: "off" });
+    const preview = () => previewSetting("URX44V", ...(["recall-safe.item", { channel: 1, item: "name" }, "off"] as unknown as WriteArgs));
+    expect(operationFailureOf((() => { try { preview(); } catch (error) { return error; } })())?.code).toBe("invalid_input");
+    expect(settingHandlers["recall-safe.item"].validate?.("URX44V", { channel: 1, item: "name" }, "off")).toBeUndefined();
   });
 
   it("write a whole selection as given with no read first, and read it as an integer", async () => {

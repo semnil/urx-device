@@ -146,11 +146,11 @@ export const recallSafeItem = {
     const { mask } = resolveItem(model, target);
     return (stored) => (stored.kind === "numeric" ? columnValue(stored.value, mask) : undefined);
   },
-  /** The plan without traffic: the column's requested state. The value sent depends on the selection read first. */
+  /** No plan without traffic: the value sent depends on the selection read first (the dry run reads it), so after the static checks it is refused. */
   plan(model: string, target: unknown, requested: "on" | "off"): WritePlan<"on" | "off"> {
     resolveItem(model, target);
-    const value = requestedOf(requested);
-    return { requested: value, planned: value };
+    requestedOf(requested);
+    return refuse("invalid_input");
   },
   validate(model: string, target: unknown, requested: "on" | "off"): void {
     resolveItem(model, target);
