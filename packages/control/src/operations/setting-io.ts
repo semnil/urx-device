@@ -9,6 +9,7 @@ import type { OperationContext, Received } from "./context.js";
 import { marksOf, OperationFailureError, type OperationCause } from "./failure.js";
 import type { NativeFailure, NativePostResult, NativeReadResult, PostEvidence } from "./native.js";
 import type { Reading, WriteOutcome, WritePlan, WriteProgress, WriteResult } from "./results.js";
+import type { StoredKind, StoredValue } from "./rules.js";
 import type { ParameterAddress } from "./transport.js";
 
 export function refuse(code: OperationCause): never {
@@ -93,6 +94,22 @@ export async function readTextDecoded<V>(
 ): Promise<Reading<V>> {
   const { raw, observedAt } = await readValue(context, context.getText(at));
   return decoded(decode(raw), observedAt);
+}
+
+/**
+ * The value stored at `at` as the unit returns it, undecoded (a write
+ * back): a number, a string, or a name as its text or its numeric preset
+ * index.
+ */
+export async function readStored(context: OperationContext, at: ParameterAddress, kind: StoredKind): Promise<StoredValue> {
+  if (kind === "numeric") {
+    return Object.freeze({ kind: "numeric", value: (await readValue(context, context.getNumeric(at))).raw });
+  }
+  if (kind === "text") {
+    return Object.freeze({ kind: "text", value: (await readValue(context, context.getText(at))).raw });
+  }
+  const { raw } = await readValue(context, context.getName(at));
+  return Object.freeze({ kind: raw.kind === "text" ? "text" : "numeric", value: raw.value });
 }
 
 /** The single name read of `at` (F03-K): received text as is, or a numeric preset index. */

@@ -357,8 +357,8 @@ function dryRunOf<V>(run: (context: OperationContext, target: unknown, requested
 }
 
 /** A read-only setting's handler (a known setting without a write): no plan, write, validation or dry run. */
-export function readOnly<H extends { plan?: unknown; write?: unknown; validate?: unknown; dryRun?: unknown; writeAddresses?: unknown }>(handler: H) {
-  const { plan: _plan, write: _write, validate: _validate, dryRun: _dryRun, writeAddresses: _writeAddresses, ...rest } = handler;
+export function readOnly<H extends { plan?: unknown; write?: unknown; validate?: unknown; dryRun?: unknown; writeAddresses?: unknown; storedAddresses?: unknown }>(handler: H) {
+  const { plan: _plan, write: _write, validate: _validate, dryRun: _dryRun, writeAddresses: _writeAddresses, storedAddresses: _storedAddresses, ...rest } = handler;
   return rest;
 }
 
@@ -389,6 +389,11 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
     /** The one address a write sends to, after the write's own target resolution (its gates included); no traffic. */
     writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
       return [resolve(model, target, true).at];
+    },
+    /** That address with the kind of value stored there: a name, a string or a number; no traffic. */
+    storedAddresses(model: string, target: unknown): readonly StoredAddress[] {
+      const { at, codec } = resolve(model, target, true);
+      return [{ at, kind: codec.name === true ? "name" : codec.text ? "text" : "numeric" }];
     },
     /**
      * The read address and decoder without traffic, for a stored value (a
@@ -598,6 +603,18 @@ export interface StoredValue {
   readonly value: string;
 }
 
+/**
+ * The kind of value an address a write sends to stores, as the unit returns
+ * it: a number, a string, or a name (its text, or a numeric preset index).
+ */
+export type StoredKind = "numeric" | "text" | "name";
+
+/** An address a write sends to, with the kind of value stored there. */
+export interface StoredAddress {
+  readonly at: ParameterAddress;
+  readonly kind: StoredKind;
+}
+
 function contextCodec(rule: ContextStopsRule, stops: readonly number[]): Codec {
   return stopsCodec({ kind: "stops", unit: rule.unit, stops, scale: rule.scale, ordinal: 0 });
 }
@@ -727,6 +744,10 @@ export function fxParameterSetting<V>(rule: FxParameterRule) {
     /** The one address the parameter's write sends to, the FX array's slot, after the same static checks; no traffic. */
     writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
       return [leaf(resolve(model, target))];
+    },
+    /** That slot, which stores a number; no traffic. */
+    storedAddresses(model: string, target: unknown): readonly StoredAddress[] {
+      return [{ at: leaf(resolve(model, target)), kind: "numeric" }];
     },
     /**
      * The decoding of a stored numeric value at the parameter's slot, as its
@@ -921,6 +942,10 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
     /** The one address the parameter's write sends to, the engine's slot, after the same static checks; no traffic. */
     writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
       return [resolve(model, target).leaf];
+    },
+    /** That slot, which stores a number; no traffic. */
+    storedAddresses(model: string, target: unknown): readonly StoredAddress[] {
+      return [{ at: resolve(model, target).leaf, kind: "numeric" }];
     },
     /** The decoding of a stored value at the parameter's engine slot, as its read decodes it, after the same static checks; no traffic. */
     decoder(model: string, target: unknown): (stored: StoredValue) => V | undefined {
@@ -1154,6 +1179,10 @@ export function geqGainSetting(rule: GeqGainRule) {
     /** The one address a write sends to, after the write's own target resolution (a band whose write the bus does not bind refused); no traffic. */
     writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
       return [resolve(model, target, true).leaf];
+    },
+    /** That address, which stores a number; no traffic. */
+    storedAddresses(model: string, target: unknown): readonly StoredAddress[] {
+      return [{ at: resolve(model, target, true).leaf, kind: "numeric" }];
     },
     /** The band's address and decoder without traffic, as `read` uses them (a file value reads like a device one). */
     locate(model: string, target: unknown): { at: ParameterAddress; text: boolean; decode: (raw: string) => number | undefined } {

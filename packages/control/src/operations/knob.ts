@@ -9,6 +9,7 @@ import type { KnobAssignment, KnobAssignmentReading } from "../catalog/settings.
 import type { OperationContext } from "./context.js";
 import { marksOf, OperationFailureError } from "./failure.js";
 import type { CompositeReadProgress, CompositeStep, Reading, WritePlan, WriteProgress, WriteResult } from "./results.js";
+import type { StoredAddress } from "./rules.js";
 import type { ParameterAddress } from "./transport.js";
 import { address, modelOf, readTextDecoded, refuse, targetOf, writeText } from "./setting-io.js";
 
@@ -51,6 +52,11 @@ export const knobAssignment = {
   writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
     const y = slot(model, target);
     return rule.components.map((component) => address(component.paramId, y));
+  },
+  /** Those addresses, each of which stores a string; no traffic. */
+  storedAddresses(model: string, target: unknown): readonly StoredAddress[] {
+    const y = slot(model, target);
+    return rule.components.map((component) => ({ at: address(component.paramId, y), kind: "text" as const }));
   },
   async read(context: OperationContext, target: unknown): Promise<Reading<KnobAssignmentReading>> {
     const y = slot(context.model, target);
