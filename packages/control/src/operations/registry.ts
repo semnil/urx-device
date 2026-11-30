@@ -38,7 +38,7 @@ import { urxfValue, type UrxfChunk } from "../catalog/urxf.js";
 import type { OperationContext } from "./context.js";
 import type { ParameterAddress } from "./transport.js";
 import { OperationFailureError } from "./failure.js";
-import type { HeldValue, StoredValue } from "./rules.js";
+import type { HeldValue, StoredAddress, StoredValue } from "./rules.js";
 import {
   compAttack,
   compAutoMakeup,
@@ -211,6 +211,12 @@ export interface WriteHandler<K extends SettingId> extends ReadHandler<K> {
    * target checks, which refuse a target the write refuses; no traffic.
    */
   writeAddresses(model: string, target: Target<K>): readonly ParameterAddress[];
+  /** The same addresses, in the same order and after the same checks, each with the kind of value stored there; no traffic. */
+  storedAddresses(model: string, target: Target<K>): readonly StoredAddress[];
+  /** The values stored there as the unit returns them, after the read's own prerequisites; undecoded. */
+  readStored(context: OperationContext, target: Target<K>): Promise<readonly StoredValue[]>;
+  /** `stored`, checked against `storedAddresses` and copied before any request, written back as given after the write's own prerequisites; no plan. */
+  writeStored(context: OperationContext, target: Target<K>, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>>;
   /**
    * The plan with the operation's required prerequisite reads, sending no
    * write (O13); absent where the plan needs no device state. A condition in
@@ -494,6 +500,40 @@ export function writeSetting<A extends WriteArgs | DecimalWriteArgs>(
 export function writeAddressesOf(model: string, id: SettingId, target: unknown): readonly ParameterAddress[] {
   const handler = writeHandler(id as WritableSettingId, model, target) as unknown as WriteHandler<SettingId>;
   return handler.writeAddresses(model, target as never);
+}
+
+/**
+ * The values stored at the addresses a write of `id` at `target` sends to
+ * (`writeAddressesOf`), in that order, as the unit returns them, with no
+ * decoding: the requests the setting's own read makes (an effect
+ * parameter's selector check first), each address read once. A name address
+ * gives its text, or its numeric preset index as a number; a string address
+ * its text; any other its number. They are what `writeStoredValues` writes
+ * back, for a value the setting's own write cannot plan.
+ */
+export function readStoredValues(context: OperationContext, id: SettingId, target: unknown): Promise<readonly StoredValue[]> {
+  return settled(() => {
+    const handler = writeHandler(id as WritableSettingId, context.model, target) as unknown as WriteHandler<SettingId>;
+    return handler.readStored(context, target as never);
+  });
+}
+
+/**
+ * Writes `stored` back to the addresses a write of `id` at `target` sends
+ * to, each value as `readStoredValues` gave it there, in order, with no
+ * plan: after the target's checks, every value is checked before any
+ * request (one per address, of the kind the address stores; a name's
+ * numeric preset index is unsupported, as the unit refuses it), then the
+ * setting's own write prerequisites are read (an effect's selector, a GEQ's
+ * EQ Type and Limit, a device setting's conditions), refusing as the write
+ * does, and each value is sent unchanged. A failed step keeps the accepted
+ * ones before it and leaves the rest unsent (O11).
+ */
+export function writeStoredValues(context: OperationContext, id: SettingId, target: unknown, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
+  return settled(() => {
+    const handler = writeHandler(id as WritableSettingId, context.model, target) as unknown as WriteHandler<SettingId>;
+    return handler.writeStored(context, target as never, stored);
+  });
 }
 
 /**
