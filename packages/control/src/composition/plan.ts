@@ -15,7 +15,7 @@ import type { FxParameterRule, InsertEffectRule } from "../catalog/rules.js";
 import { OperationFailureError, operationFailureOf } from "../operations/failure.js";
 import { decodeFileSetting, previewSetting, settingHandlers, validateSetting, writeComponentsOf, type ReadArgs, type WriteArgs } from "../operations/registry.js";
 import { codecOf } from "../operations/rules.js";
-import { EXCLUDED, PHASES, type OmissionReason } from "./coverage.js";
+import { EXCLUDED, PHASES, SCENE_EXTERNAL, type CurrentScope, type OmissionReason } from "./coverage.js";
 import { deviceDriven, fxParameterOrder, insertParameterOrder, k36Order } from "./order.js";
 import { targetsOf } from "./targets.js";
 
@@ -119,9 +119,14 @@ const READ_WIDER: ReadonlySet<SettingId> = new Set<SettingId>(["channel.hpf.freq
  * Builds the plan, refusing the whole file before any write on a missing or
  * invalid value, named by its setting and target (K36-8), or an over-limit
  * plan; a setting a file before System 1.5 lacks, and an HPF frequency
- * outside the write's range, are omitted instead (K36-4, K36-5).
+ * outside the write's range, are omitted instead (K36-4, K36-5). Under the
+ * `scene` scope, what a device scene does not store is a scope exclusion (K36-7).
  */
-export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_ITEM_LIMIT): CurrentPlan {
+export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_ITEM_LIMIT, scope: CurrentScope = "all"): CurrentPlan {
+  // A limit or scope the plan cannot take is refused, not read as the whole import.
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || (scope !== "all" && scope !== "scene")) {
+    invalid();
+  }
   const chunk = file.current;
   const steps: PlannedStep[] = [];
   const omissions: Omission[] = [];
@@ -136,6 +141,12 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
   };
   const value = (setting: SettingId, target: object) =>
     about(setting, target, () => writeValueOf(decodeFileSetting(chunk, model, ...([setting, target] as unknown as ReadArgs))));
+  /** Whether a device scene leaves the parameter `setting` stores at `target` as it is (K36-7). */
+  const sceneExternal = (setting: SettingId, target: object) => {
+    const locate = (settingHandlers[setting] as { locate?: (model: string, target: object) => { at: { paramId: number } } }).locate;
+    const at = locate?.(model, target).at;
+    return at !== undefined && SCENE_EXTERNAL.has(at.paramId);
+  };
   /** Whether the file holds no value of the parameter `setting` stores at `target` (a file before System 1.5). */
   const absent = (setting: SettingId, target: object) => {
     const locate = (settingHandlers[setting] as { locate?: (model: string, target: object) => { at: { paramId: number; x: string } } }).locate;
@@ -176,6 +187,11 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
         continue;
       }
       for (const target of targetsOf(rule, model)) {
+        // Under the Scene only scope, what a scene does not store is a scope exclusion, before any other reason (K36-7).
+        if (scope === "scene" && sceneExternal(setting, target)) {
+          omit(setting, target, "excluded_by_scope");
+          continue;
+        }
         // An unselected GEQ bank is not part of the required file values (F18-G-A): one reason, not writable first.
         if (GEQ_BANK.has(setting) && !geqSelected.has((target as { bus: string }).bus)) {
           omit(setting, target, geqWritable(setting, target) ? "inactive_bank" : "not_writable");
