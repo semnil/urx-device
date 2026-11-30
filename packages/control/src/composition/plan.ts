@@ -13,7 +13,7 @@ import { INSERT_FX_PARAMETER_RULES } from "../catalog/insert-fx.js";
 import { OUTPUT_EQ_RULES } from "../catalog/output-eq.js";
 import type { FxParameterRule, InsertEffectRule } from "../catalog/rules.js";
 import { OperationFailureError, operationFailureOf } from "../operations/failure.js";
-import { decodeFileSetting, previewSetting, validateSetting, type ReadArgs, type WriteArgs } from "../operations/registry.js";
+import { decodeFileSetting, previewSetting, validateSetting, writeComponentsOf, type ReadArgs, type WriteArgs } from "../operations/registry.js";
 import { codecOf } from "../operations/rules.js";
 import { EXCLUDED, PHASES, type OmissionReason } from "./coverage.js";
 import { deviceDriven, fxParameterOrder, insertParameterOrder, k36Order } from "./order.js";
@@ -149,13 +149,21 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
           }
           throw error;
         }
+        // A write of more than one required instance is one step per instance, in order, and an omission of it one
+        // record per instance, with the same components (O11, F03-G).
+        const components = writeComponentsOf(model, setting, target);
+        const each = components.length === 0 ? [null] : components;
         // One reason per omission, in F18-R-A's precedence: not writable, then the bank rule (above), then device control.
         if (driven(setting, target)) {
-          omit(setting, target, "device_controlled");
+          for (const component of each) {
+            omit(setting, target, "device_controlled", component);
+          }
           continue;
         }
-        room();
-        steps.push({ phase, setting, target, component: null, requested, planned });
+        for (const component of each) {
+          room();
+          steps.push({ phase, setting, target, component, requested, planned });
+        }
       }
     }
   }

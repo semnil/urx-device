@@ -1,6 +1,8 @@
 // Handlers built from a setting definition's value rule (K35 metadata): the
 // checks and conversions come from the rule, not a restatement of it. Each
-// handler reads or writes its one resolved address once.
+// handler reads its one resolved address once, and writes it once, or each
+// required instance once in order where one write does not move its partner
+// (F03-G, O11).
 
 import { channelIndex, MONO_CHANNELS, STEREO_CHANNELS } from "../catalog/channels.js";
 import { NAME_MAX_CODE_POINTS } from "../catalog/channels.js";
@@ -49,7 +51,7 @@ import type {
 } from "../catalog/rules.js";
 import type { OperationContext } from "./context.js";
 import { OperationFailureError } from "./failure.js";
-import type { AffectedConditions, DryRunPlan, InsertHolderMark, Reading, UnverifiedCondition, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
+import type { AffectedConditions, CompositeStep, DryRunPlan, InsertHolderMark, Reading, UnverifiedCondition, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
 import {
   address,
   modelOf,
@@ -61,6 +63,7 @@ import {
   targetOf,
   checkedStored,
   readStored,
+  stepFailure,
   writeRaw,
   writeStoredAt,
   writeText,
@@ -381,42 +384,103 @@ function writesOn(gate: WriteGate, model: string): boolean {
   return gate === true || (Array.isArray(gate) && gate.includes(model));
 }
 
-function handler<V, I = V>(resolve: (model: string, target: unknown, write: boolean) => { at: ParameterAddress; codec: Codec }) {
+/**
+ * A resolved address: the one read, its codec and, where one write of it does
+ * not move its partner, every address a write sends to in order (F03-G's
+ * measured exception, `at` first).
+ */
+interface Resolved {
+  readonly at: ParameterAddress;
+  readonly codec: Codec;
+  readonly writes?: readonly ParameterAddress[];
+}
+
+/** The O11 component of each of `count` required instance writes: none for one write. */
+export function instanceComponents(count: number): readonly string[] {
+  return count < 2 ? [] : Array.from({ length: count }, (_, index) => `instance-${index + 1}`);
+}
+
+/** The steps of a write of more than one required instance, each unsent, with the public value (O11). */
+function instanceSteps(count: number, requested: unknown, planned: unknown): CompositeStep[] {
+  return instanceComponents(count).map((component) => ({ component, requested: String(requested), planned: String(planned), outcome: "not_sent" as const }));
+}
+
+function handler<V, I = V>(resolve: (model: string, target: unknown, write: boolean) => Resolved) {
+  /** The addresses a write sends to, in order. */
+  const sends = (resolved: Resolved) => resolved.writes ?? [resolved.at];
   const planned = (model: string, target: unknown, given: I) => {
     // Read once: the check, the plan and the report all come from this copy.
     const requested = canonicalRequest(given);
-    const { at, codec } = resolve(model, target, true);
-    const result = codec.plan(requested);
+    const resolved = resolve(model, target, true);
+    const result = resolved.codec.plan(requested);
     if (result === "unsupported") {
       return refuse("unsupported_operation");
     }
     return result === undefined
       ? refuse("invalid_input")
-      : { at, codec, raw: result.raw as I64Text, requested, planned: result.planned as I };
+      : { ...resolved, sends: sends(resolved), raw: result.raw as I64Text, requested, planned: result.planned as I };
   };
+  /** The one write of `raw` to `at`, reported with `plan`. */
+  const send = <P>(context: OperationContext, codec: Codec, at: ParameterAddress, raw: I64Text, plan: WritePlan<P>) =>
+    codec.text ? writeText(context, at, raw, plan) : writeRaw(context, at, raw, plan);
   return {
     /** The target's read resolution without traffic: its refusal, if any. */
     check(model: string, target: unknown): void {
       resolve(model, target, false);
     },
-    /** The one address a write sends to, after the write's own target resolution (its gates included); no traffic. */
+    /** The addresses a write sends to, in order, after the write's own target resolution (its gates included); no traffic. */
     writeAddresses(model: string, target: unknown): readonly ParameterAddress[] {
-      return [resolve(model, target, true).at];
+      return sends(resolve(model, target, true));
     },
-    /** That address with the kind of value stored there: a name, a string or a number; no traffic. */
+    /** Those addresses with the kind of value stored there: a name, a string or a number; no traffic. */
     storedAddresses(model: string, target: unknown): readonly StoredAddress[] {
-      const { at, codec } = resolve(model, target, true);
-      return [{ at, kind: storedKindOf(codec) }];
+      const resolved = resolve(model, target, true);
+      return sends(resolved).map((at) => ({ at, kind: storedKindOf(resolved.codec) }));
     },
-    /** The value stored there as the unit returns it, after the write's own target resolution: one read. */
+    /**
+     * The O11 components of a write, one per required instance where it
+     * sends more than one; none for one write. No traffic.
+     */
+    writeComponents(model: string, target: unknown): readonly string[] {
+      return instanceComponents(sends(resolve(model, target, true)).length);
+    },
+    /** The values stored there as the unit returns them, after the write's own target resolution: one read each, in order. */
     async readStored(context: OperationContext, target: unknown): Promise<readonly StoredValue[]> {
-      const { at, codec } = resolve(context.model, target, true);
-      return Object.freeze([await readStored(context, at, storedKindOf(codec))]);
+      const resolved = resolve(context.model, target, true);
+      const stored: StoredValue[] = [];
+      for (const at of sends(resolved)) {
+        stored.push(await readStored(context, at, storedKindOf(resolved.codec)));
+      }
+      return Object.freeze(stored);
     },
-    /** `stored`, checked and copied before any request, written back there as given: one write, no plan. */
-    async writeStored(context: OperationContext, target: unknown, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
-      const { at, codec } = resolve(context.model, target, true);
-      return writeStoredAt(context, at, checkedStored([{ at, kind: storedKindOf(codec) }], stored));
+    /**
+     * `stored`, checked and copied before any request, written back there as
+     * given, in order, with no plan: one write, or one O11 step per required
+     * instance, kept and reported as `write` does.
+     */
+    async writeStored(context: OperationContext, target: unknown, given: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
+      const resolved = resolve(context.model, target, true);
+      const addresses = sends(resolved);
+      const stored = checkedStored(
+        addresses.map((at) => ({ at, kind: storedKindOf(resolved.codec) })),
+        given,
+      );
+      if (addresses.length < 2) {
+        return writeStoredAt(context, resolved.at, stored);
+      }
+      const steps: CompositeStep[] = instanceComponents(addresses.length).map((component, index) => {
+        const value = (stored[index] as StoredValue).value;
+        return { component, requested: value, planned: value, outcome: "not_sent" };
+      });
+      for (const [index, at] of addresses.entries()) {
+        try {
+          await writeStoredAt(context, at, stored, index);
+          steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
+        } catch (error) {
+          throw stepFailure(error, steps, index, { requested: stored, planned: stored });
+        }
+      }
+      return { requested: stored, planned: stored, outcome: "accepted", steps };
     },
     /**
      * The read address and decoder without traffic, for a stored value (a
@@ -451,13 +515,32 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
       return codec.text ? readTextDecoded(context, at, decode) : readDecoded(context, at, decode);
     },
     plan(model: string, target: unknown, requested: I): WritePlan<I> {
-      const { requested: r, planned: p } = planned(model, target, requested);
-      return { requested: r, planned: p };
+      const { requested: r, planned: p, sends: addresses } = planned(model, target, requested);
+      return addresses.length < 2 ? { requested: r, planned: p } : { requested: r, planned: p, steps: instanceSteps(addresses.length, r, p) };
     },
-    write(context: OperationContext, target: unknown, requested: I): Promise<WriteResult<I>> {
-      const { at, codec, raw, requested: r, planned: p } = planned(context.model, target, requested);
+    /** One write, or each required instance in order as O11 steps: the accepted kept, the failed one reported, the rest unsent. */
+    async write(context: OperationContext, target: unknown, requested: I): Promise<WriteResult<I>> {
+      const { codec, raw, requested: r, planned: p, sends: addresses } = planned(context.model, target, requested);
       const plan = { requested: r, planned: p };
-      return codec.text ? writeText(context, at, raw, plan) : writeRaw(context, at, raw, plan);
+      if (addresses.length < 2) {
+        return send(context, codec, addresses[0] as ParameterAddress, raw, plan);
+      }
+      const steps = instanceSteps(addresses.length, r, p);
+      for (const [index, at] of addresses.entries()) {
+        try {
+          await send(context, codec, at, raw, plan);
+          steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
+        } catch (error) {
+          throw stepFailure(error, steps, index, plan);
+        }
+      }
+      return { ...plan, outcome: "accepted", steps };
+    },
+    /** The one write of the required instance `component` names (a CURRENT step, O11); a component the write lacks is invalid. */
+    writeComponent(context: OperationContext, target: unknown, requested: I, component: string): Promise<WriteResult<I>> {
+      const { codec, raw, requested: r, planned: p, sends: addresses } = planned(context.model, target, requested);
+      const at = addresses[instanceComponents(addresses.length).indexOf(component)];
+      return at === undefined ? refuse("invalid_input") : send(context, codec, at, raw, { requested: r, planned: p });
     },
   };
 }
@@ -608,7 +691,10 @@ export function busRuleSetting<V, I = V>(rule: BusSettingRule) {
     }
     const value = at.value ?? rule.value;
     const codec = value.kind === "port-choice" ? codecOf(value, model) : (perBus.get(own.bus) ?? shared);
-    return { at: address(at.paramId, at.y), codec };
+    // A required instance list writes each in order (F03-G); the read stays at the representative.
+    return at.writes === undefined
+      ? { at: address(at.paramId, at.y), codec }
+      : { at: address(at.paramId, at.y), codec, writes: at.writes.map((y) => address(at.paramId, y)) };
   });
 }
 

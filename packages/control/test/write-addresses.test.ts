@@ -60,7 +60,8 @@ describe("the addresses a write sends to (writeAddressesOf)", () => {
             .map((decoded) => (typeof decoded === "object" && decoded !== null && (decoded as { kind?: string }).kind === "text" ? (decoded as { text: string }).text : decoded))
             .find((decoded) => decoded !== undefined && refusal(() => previewSetting(model, ...([id, target, decoded] as unknown as WriteArgs))) === null);
           if (value === undefined) continue;
-          const transport = new FakeTransport().script("setNumeric", accepted).script("setText", accepted);
+          // Two accepted records each: a write of two required instances sends both (F03-G).
+          const transport = new FakeTransport().script("setNumeric", accepted, accepted).script("setText", accepted, accepted);
           await writeSetting(new OperationContext(transport, model), ...([id, target, value] as unknown as WriteArgs));
           expect(transport.calls.map(({ address }) => address), label).toEqual(addresses);
           traced += 1;

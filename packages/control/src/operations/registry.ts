@@ -39,6 +39,7 @@ import type { OperationContext } from "./context.js";
 import type { ParameterAddress } from "./transport.js";
 import { OperationFailureError } from "./failure.js";
 import type { HeldValue, StoredAddress, StoredValue } from "./rules.js";
+import { refuse } from "./setting-io.js";
 import {
   compAttack,
   compAutoMakeup,
@@ -228,6 +229,13 @@ export interface WriteHandler<K extends SettingId> extends ReadHandler<K> {
     (context: OperationContext, target: Target<K>, value: Input<K>, affected: AffectedConditions): Promise<DryRunPlan<Input<K>>>;
   };
   write(context: OperationContext, target: Target<K>, value: Input<K>): Promise<WriteResult<Input<K>>>;
+  /**
+   * The O11 components of a write that sends more than one required instance
+   * (F03-G), in order; absent or none for one write. No traffic.
+   */
+  writeComponents?(model: string, target: Target<K>): readonly string[];
+  /** The one write of the required instance `component` names, with no other request (a CURRENT step). */
+  writeComponent?(context: OperationContext, target: Target<K>, value: Input<K>, component: string): Promise<WriteResult<Input<K>>>;
 }
 
 /** One handler per setting ID, writable ones with their write path. */
@@ -486,6 +494,38 @@ export function writeSetting<A extends WriteArgs | DecimalWriteArgs>(
   return settled(() => {
     const handler = writeHandler(id, context.model, target) as WriteHandler<A[0]>;
     return handler.write(context, target as Target<A[0]>, canonicalRequest(value) as Input<A[0]>) as Promise<WriteResult<Planned<A>>>;
+  });
+}
+
+/**
+ * The O11 components a write of `id` at `target` sends, one per required
+ * instance where it sends more than one (F03-G); none for one write. After
+ * the write's own static target checks; no traffic.
+ */
+export function writeComponentsOf(model: string, id: SettingId, target: unknown): readonly string[] {
+  const handler = writeHandler(id as WritableSettingId, model, target) as unknown as WriteHandler<SettingId>;
+  return handler.writeComponents?.(model, target as never) ?? [];
+}
+
+/**
+ * The write of one component `writeComponentsOf` gives, alone, as a CURRENT
+ * step inserts it (O11): its own outcome, no other instance sent. A null
+ * component is the whole write, as `writeSetting` sends it.
+ */
+export function writeSettingComponent<A extends WriteArgs | DecimalWriteArgs>(
+  context: OperationContext,
+  component: string | null,
+  ...[id, target, value]: A
+): Promise<WriteResult<Planned<A>>> {
+  if (component === null) {
+    return writeSetting(context, ...([id, target, value] as unknown as A));
+  }
+  return settled(() => {
+    const handler = writeHandler(id, context.model, target) as WriteHandler<A[0]>;
+    if (handler.writeComponent === undefined) {
+      return refuse("invalid_input");
+    }
+    return handler.writeComponent(context, target as Target<A[0]>, canonicalRequest(value) as Input<A[0]>, component) as Promise<WriteResult<Planned<A>>>;
   });
 }
 

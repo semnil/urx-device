@@ -2,17 +2,29 @@
 // and URX44V, with URX44 taken to behave as URX44V, so a write is one request
 // at the representative on every model. STEREO EQ Type and EQ On have one
 // instance and write it once. A MIX name or color write does not move its
-// partner, so it stays unbound on every model. The sends are covered,
-// family by family, in sends.test.ts.
+// partner, so it writes the representative and then the partner on every
+// model, as O11 `instance-N` steps. The sends are covered, family by family,
+// in sends.test.ts.
 
 import { describe, expect, it } from "vitest";
 import { MODELS, PARTNER_FOLLOWS } from "../src/catalog/models.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
-import { writeSetting, type WriteArgs } from "../src/operations/registry.js";
+import {
+  previewSetting,
+  readStoredValues,
+  writeAddressesOf,
+  writeComponentsOf,
+  writeSetting,
+  writeSettingComponent,
+  writeStoredValues,
+  type WriteArgs,
+} from "../src/operations/registry.js";
 import { FakeTransport } from "./fake-transport.js";
 
 const accepted = { kind: "success", value: null, evidence: { state: "accepted" } };
+const rejected = { kind: "failure", failure: { kind: "cause", code: "device_rejected", phase: "response" }, evidence: { state: "rejected", responseCode: "9" } };
+const late = { kind: "failure", failure: { kind: "cause", code: "response_timeout", phase: "response" }, evidence: { state: "unconfirmed" } };
 const writeAny = (c: OperationContext, id: string, target: unknown, value: unknown) =>
   writeSetting(c, ...([id, target, value] as unknown as WriteArgs));
 async function failureOf(promise: Promise<unknown>) {
@@ -67,11 +79,17 @@ const SINGLE: Case[] = [
   ["bus.eq.on", { bus: "stereo" }, true, 498, 0, "1"],
 ];
 
-/** Writes whose partner does not follow: refused everywhere before any request. */
-const UNBOUND: [string, object, unknown][] = mixes.flatMap(([bus]): [string, object, unknown][] => [
-  ["bus.name", { bus }, "AB"],
-  ["bus.color", { bus }, "red"],
+type Instances = [id: string, target: object, value: string, paramId: number, ys: readonly [number, number], raw: string, method: "setText" | "setNumeric"];
+
+/** Writes whose partner does not follow: the representative, then the partner, on every model. */
+const TWO_INSTANCES: Instances[] = mixes.flatMap(([bus, y]): Instances[] => [
+  ["bus.name", { bus }, "AB", 584, [y, y + 1], "AB", "setText"],
+  ["bus.color", { bus }, "red", 586, [y, y + 1], "6", "setNumeric"],
 ]);
+
+/** The two O11 steps of such a write, with these outcomes. */
+const steps = (value: string, ...outcomes: string[]) =>
+  outcomes.map((outcome, index) => ({ component: `instance-${index + 1}`, requested: value, planned: value, outcome, ...(outcome === "rejected" ? { responseCode: "9" } : {}) }));
 
 describe("F03-G writes whose partner follows natively", () => {
   it("send one request at the representative on every model", async () => {
@@ -91,16 +109,97 @@ describe("F03-G writes whose partner follows natively", () => {
     }
   });
 
-  it("keep the MIX name and color writes unbound on every model", async () => {
+  it("write a MIX name or color at its representative and then its partner on every model, as two steps", async () => {
     for (const model of MODELS) {
-      for (const [id, target, value] of UNBOUND) {
-        const transport = new FakeTransport();
+      for (const [id, target, value, paramId, ys, raw, method] of TWO_INSTANCES) {
         const label = `${model} ${id} ${JSON.stringify(target)}`;
-        expect((await failureOf(writeAny(new OperationContext(transport, model), id, target, value)))?.code, label).toBe(
-          "unsupported_operation",
-        );
-        expect(transport.calls, label).toEqual([]);
+        const transport = new FakeTransport().script(method, accepted, accepted);
+        expect(await writeAny(new OperationContext(transport, model), id, target, value), label).toEqual({
+          requested: value,
+          planned: value,
+          outcome: "accepted",
+          steps: steps(value, "accepted", "accepted"),
+        });
+        expect(
+          transport.calls.map((call) => [call.method, call.address, call.value]),
+          label,
+        ).toEqual(ys.map((y) => [method, { paramId, x: "0", y: `${y}` }, raw]));
+        // The plan, the addresses and the components name the same two instances, before any request.
+        expect(previewSetting(model, ...([id, target, value] as unknown as WriteArgs)), label).toEqual({
+          requested: value,
+          planned: value,
+          steps: steps(value, "not_sent", "not_sent"),
+        });
+        expect(writeAddressesOf(model, id as never, target), label).toEqual(ys.map((y) => ({ paramId, x: "0", y: `${y}` })));
+        expect(writeComponentsOf(model, id as never, target), label).toEqual(["instance-1", "instance-2"]);
       }
+    }
+  });
+
+  it("keep the first instance accepted when the second fails, and send no second after the first fails", async () => {
+    for (const [id, target, value, , , , method] of TWO_INSTANCES) {
+      const cases = [
+        [[accepted, rejected], "device_rejected", "rejected", ["accepted", "rejected"]],
+        [[rejected], "device_rejected", "rejected", ["rejected", "not_sent"]],
+        [[late], "response_timeout", "uncertain", ["uncertain", "not_sent"]],
+      ] as const;
+      for (const [records, code, outcome, outcomes] of cases) {
+        const label = `${id} ${JSON.stringify(target)} ${outcomes.join(" ")}`;
+        const transport = new FakeTransport().script(method, ...records);
+        const failure = await failureOf(writeAny(new OperationContext(transport, "URX44V"), id, target, value));
+        expect(failure?.code, label).toBe(code);
+        expect(failure?.progress, label).toEqual({ requested: value, planned: value, outcome, steps: steps(value, ...outcomes) });
+        expect(transport.calls.length, label).toBe(records.length);
+      }
+    }
+  });
+
+  it("write one instance alone as a CURRENT step does, and both for no component", async () => {
+    for (const [id, target, value, paramId, ys, raw, method] of TWO_INSTANCES) {
+      const args = [id, target, value] as unknown as WriteArgs;
+      for (const [index, component] of ["instance-1", "instance-2"].entries()) {
+        const transport = new FakeTransport().script(method, accepted);
+        expect(await writeSettingComponent(new OperationContext(transport, "URX22"), component, ...args)).toEqual({ requested: value, planned: value, outcome: "accepted" });
+        expect(transport.calls.map((call) => [call.method, call.address, call.value])).toEqual([[method, { paramId, x: "0", y: `${ys[index]}` }, raw]]);
+      }
+      const none = new FakeTransport();
+      expect((await failureOf(writeSettingComponent(new OperationContext(none, "URX22"), "instance-3", ...args)))?.code).toBe("invalid_input");
+      // A setting of one write, and one written by its own composite (a knob assignment), have no instance components.
+      for (const other of [
+        ["bus.name", { bus: "stereo" }, "AB"],
+        ["knob.assignment", { bank: 1, knob: "a" }, { function: "Monitor", parameter1: "Monitor 2", parameter2: "Level" }],
+      ] as const) {
+        expect((await failureOf(writeSettingComponent(new OperationContext(none, "URX22"), "instance-1", ...(other as unknown as WriteArgs))))?.code, other[0]).toBe("invalid_input");
+      }
+      expect(none.calls).toEqual([]);
+      const both = new FakeTransport().script(method, accepted, accepted);
+      expect((await writeSettingComponent(new OperationContext(both, "URX22"), null, ...args)).steps).toEqual(steps(value, "accepted", "accepted"));
+    }
+  });
+
+  it("read and write back the values stored at both instances, in order", async () => {
+    const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
+    for (const [id, target, , paramId, ys, , method] of TWO_INSTANCES) {
+      const text = method === "setText";
+      const own = new FakeTransport().script(text ? "getName" : "getNumeric", ...(text ? [{ kind: "success", value: { kind: "text", value: "M1" }, evidence: { state: "read" } }, { kind: "success", value: { kind: "text", value: "M2" }, evidence: { state: "read" } }] : [read("3"), read("4")]));
+      const stored = await readStoredValues(new OperationContext(own, "URX44"), id as never, target);
+      expect(stored).toEqual(text ? [{ kind: "text", value: "M1" }, { kind: "text", value: "M2" }] : [{ kind: "numeric", value: "3" }, { kind: "numeric", value: "4" }]);
+      expect(own.calls.map((call) => call.address)).toEqual(ys.map((y) => ({ paramId, x: "0", y: `${y}` })));
+      // The partner's write back rejected: the representative's kept, as a write's.
+      const half = new FakeTransport().script(method, accepted, rejected);
+      const failure = await failureOf(writeStoredValues(new OperationContext(half, "URX44"), id as never, target, stored));
+      expect(failure?.code).toBe("device_rejected");
+      expect((failure?.progress as { steps: { outcome: string }[] }).steps.map((step) => step.outcome)).toEqual(["accepted", "rejected"]);
+      const back = new FakeTransport().script(method, accepted, accepted);
+      const written = await writeStoredValues(new OperationContext(back, "URX44"), id as never, target, stored);
+      expect(written.steps?.map((step) => [step.component, step.requested, step.outcome])).toEqual([
+        ["instance-1", (stored[0] as { value: string }).value, "accepted"],
+        ["instance-2", (stored[1] as { value: string }).value, "accepted"],
+      ]);
+      expect(back.calls.map((call) => [call.address.y, call.value])).toEqual([
+        [`${ys[0]}`, (stored[0] as { value: string }).value],
+        [`${ys[1]}`, (stored[1] as { value: string }).value],
+      ]);
     }
   });
 });

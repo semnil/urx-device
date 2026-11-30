@@ -239,7 +239,8 @@ describe("CURRENT composition (K36, F18)", () => {
       const plan = planCurrent(synthesize(model), model);
       const phases = plan.steps.map((step) => step.phase);
       expect(phases, model).toEqual([...phases].sort((a, b) => a - b));
-      const all = [...plan.steps.map((s) => key(s.setting, s.target)), ...plan.omissions.map((o) => key(o.setting, o.target))];
+      // A write of two required instances is two steps of one setting and target, told apart by their components (O11).
+      const all = [...plan.steps.map((s) => `${key(s.setting, s.target)} ${s.component}`), ...plan.omissions.map((o) => `${key(o.setting, o.target)} ${o.component}`)];
       expect(new Set(all).size, model).toBe(all.length);
       expect(plan.steps.length + plan.omissions.length).toBeLessThanOrEqual(PLAN_ITEM_LIMIT);
       const omitted = (setting: SettingId) => plan.omissions.filter((o) => o.setting === setting).map((o) => o.reason);
@@ -279,20 +280,21 @@ describe("CURRENT composition (K36, F18)", () => {
       expect(geqReasons("bus.geq.gain"), model).toEqual(new Set(["stereo not_writable", "stereo inactive_bank", "mix-1 inactive_bank", "mix-2 inactive_bank"]));
       const stereoGain = plan.omissions.filter((o) => o.setting === "bus.geq.gain" && (o.target as { bus: string }).bus === "stereo");
       expect(stereoGain.filter((o) => o.reason === "inactive_bank").map((o) => (o.target as { band: string }).band), model).toEqual(["20", "20"]);
-      // Bus names and colors in phase 10 (OV-BUS): STEREO and FX 1/2 are steps; MIX 1/2 are not_writable omissions.
+      // Bus names and colors in phase 10 (OV-BUS), in bus order: a MIX 1/2 name or color is two steps, its
+      // representative and then its partner instance (F03-G, O11); every other bus one step. None is omitted.
       for (const setting of ["bus.name", "bus.color"] as const) {
-        const stepped = plan.steps.filter((s) => s.setting === setting).map((s) => [s.phase, (s.target as { bus: string }).bus]);
-        expect(stepped.slice(0, 3), `${model} ${setting}`).toEqual([
-          [10, "stereo"],
-          [10, "fx-1"],
-          [10, "fx-2"],
+        const stepped = plan.steps.filter((s) => s.setting === setting).map((s) => [s.phase, (s.target as { bus: string }).bus, s.component]);
+        expect(stepped, `${model} ${setting}`).toEqual([
+          [10, "stereo", null],
+          [10, "mix-1", "instance-1"],
+          [10, "mix-1", "instance-2"],
+          [10, "mix-2", "instance-1"],
+          [10, "mix-2", "instance-2"],
+          [10, "fx-1", null],
+          [10, "fx-2", null],
+          [10, "stream", null],
         ]);
-        expect(new Set(omitted(setting)), `${model} ${setting}`).toEqual(new Set(["not_writable"]));
-        const skipped = plan.omissions.filter((o) => o.setting === setting).map((o) => (o.target as { bus: string }).bus);
-        expect(skipped.slice(0, 2), `${model} ${setting}`).toEqual(["mix-1", "mix-2"]);
-        // STREAMING's one write is evidenced on every model (F03-G): a step, never an omission.
-        expect(stepped.some(([, bus]) => bus === "stream"), `${model} ${setting}`).toBe(true);
-        expect(skipped.includes("stream"), `${model} ${setting}`).toBe(false);
+        expect(omitted(setting), `${model} ${setting}`).toEqual([]);
       }
       // Every catalog setting is in a phase or excluded.
       const covered = new Set<string>([...PHASES.flatMap((p) => p.settings), ...Object.keys(EXCLUDED)]);
@@ -1813,6 +1815,67 @@ describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
         expect(unit.calls.filter((c) => c.method === "setNumeric").length, `${model} dry ${dryRun}`).toBe(dryRun ? 0 : phase6.steps.length);
         expect(result.steps.filter((s) => s.setting.endsWith(".insert-fx.on")), `${model} dry ${dryRun}`).toEqual([]);
         expect(unit.calls.filter((c) => c.method === "setNumeric" && [134, 577, 670].includes(c.address.paramId)), `${model} dry ${dryRun}`).toEqual([]);
+      }
+    }
+  });
+
+  it("write a MIX name or color as its two instance steps, each alone, keeping the first when the second fails (O11)", async () => {
+    for (const model of models) {
+      const plan = planCurrent(synthesize(model), model);
+      const mix1 = { ...plan, steps: plan.steps.filter((s) => (s.setting === "bus.name" || s.setting === "bus.color") && (s.target as { bus: string }).bus === "mix-1"), omissions: [] };
+      expect(mix1.steps.map((s) => [s.setting, s.component]), model).toEqual([
+        ["bus.name", "instance-1"],
+        ["bus.name", "instance-2"],
+        ["bus.color", "instance-1"],
+        ["bus.color", "instance-2"],
+      ]);
+      // The partner's name write is rejected when `refuse` is set: the import stops there.
+      class Unit extends FakeTransport {
+        refuse = false;
+        override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
+          const value = ({ 895: "0", 766: "48000" } as Record<number, string>)[address.paramId] ?? "0";
+          this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
+          return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
+        }
+        override setNumeric(address: { paramId: number; x: string; y: string }, value: string, request: Parameters<FakeTransport["setNumeric"]>[2]): Promise<unknown> {
+          this.calls.push({ method: "setNumeric", address: address as never, value: value as never, ticket: request.requestTicket });
+          return Promise.resolve({ kind: "success", value: null, evidence: { state: "accepted" } });
+        }
+        override setText(address: { paramId: number; x: string; y: string }, value: string, request: Parameters<FakeTransport["setText"]>[2]): Promise<unknown> {
+          this.calls.push({ method: "setText", address: address as never, value, ticket: request.requestTicket });
+          return Promise.resolve(
+            this.refuse && address.y === "1"
+              ? { kind: "failure", failure: { kind: "cause", code: "device_rejected", phase: "response" }, evidence: { state: "rejected", responseCode: "9" } }
+              : { kind: "success", value: null, evidence: { state: "accepted" } },
+          );
+        }
+      }
+      const writes = (unit: Unit) => unit.calls.filter((c) => c.method.startsWith("set")).map((c) => `${c.address.paramId}:${c.address.y}`);
+      const outcomes = (result: { steps: readonly { component: string | null; outcome: string }[] }) => result.steps.map((s) => `${s.component} ${s.outcome}`);
+      for (const [dryRun, refuse] of [
+        [false, false],
+        [false, true],
+        [true, false],
+      ] as const) {
+        const label = `${model} dry ${dryRun} refuse ${refuse}`;
+        const unit = new Unit();
+        unit.refuse = refuse;
+        const context = new OperationContext(unit, model);
+        const guard = await ConsoleLockGuard.open(context);
+        const result = await applyCurrent(context, mix1, { guard, dryRun });
+        await guard.release();
+        if (dryRun) {
+          expect(writes(unit), label).toEqual([]);
+          expect(outcomes(result), label).toEqual(["instance-1 not_sent", "instance-2 not_sent", "instance-1 not_sent", "instance-2 not_sent"]);
+        } else if (refuse) {
+          expect(result.error, label).toBe("device_rejected");
+          expect(writes(unit), label).toEqual(["584:0", "584:1"]);
+          expect(outcomes(result), label).toEqual(["instance-1 accepted", "instance-2 rejected", "instance-1 not_sent", "instance-2 not_sent"]);
+        } else {
+          expect(result.error, label).toBeNull();
+          expect(writes(unit), label).toEqual(["584:0", "584:1", "586:0", "586:1"]);
+          expect(outcomes(result), label).toEqual(["instance-1 accepted", "instance-2 accepted", "instance-1 accepted", "instance-2 accepted"]);
+        }
       }
     }
   });

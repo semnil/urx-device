@@ -28,19 +28,20 @@ async function failureOf(promise: Promise<unknown>) {
 
 type Bus = "stereo" | "mix-1" | "mix-2" | "fx-1" | "fx-2" | "stream";
 /**
- * The F05-B tables: field → bus → [paramId, y, write bound on every model].
- * A MIX or STREAM write is the representative's alone: its partner follows
- * natively (F03-G), except for the MIX name and color.
+ * The F05-B tables: field → bus → [paramId, y, write bound on every model,
+ * the partner's y a write sends to next]. A MIX or STREAM write is the
+ * representative's alone: its partner follows natively (F03-G), except for
+ * the MIX name and color, which write the partner next.
  */
-const TABLE: Record<string, Partial<Record<Bus, [number, number, boolean]>>> = {
+const TABLE: Record<string, Partial<Record<Bus, [number, number, boolean, number?]>>> = {
   "bus.on": { stereo: [582, 0, true], "mix-1": [675, 0, true], "mix-2": [675, 2, true], "fx-1": [338, 0, true], "fx-2": [338, 1, true] },
   "bus.fader": { stereo: [581, 0, true], "mix-1": [674, 0, true], "mix-2": [674, 2, true], "fx-1": [337, 0, true], "fx-2": [337, 1, true] },
   "bus.balance": { stereo: [583, 0, true], "mix-1": [676, 0, true], "mix-2": [676, 2, true], "fx-1": [339, 0, true], "fx-2": [339, 1, true] },
   "bus.type": { "mix-1": [587, 0, true], "mix-2": [587, 2, true] },
   "bus.pan-link": { "mix-1": [589, 0, true], "mix-2": [589, 2, true] },
   "bus.stereo-assign": { "mix-1": [677, 0, true], "mix-2": [677, 2, true], "fx-1": [340, 0, true], "fx-2": [340, 1, true] },
-  "bus.name": { stereo: [494, 0, true], "mix-1": [584, 0, false], "mix-2": [584, 2, false], "fx-1": [333, 0, true], "fx-2": [333, 1, true], stream: [702, 0, true] },
-  "bus.color": { stereo: [496, 0, true], "mix-1": [586, 0, false], "mix-2": [586, 2, false], "fx-1": [335, 0, true], "fx-2": [335, 1, true], stream: [704, 0, true] },
+  "bus.name": { stereo: [494, 0, true], "mix-1": [584, 0, true, 1], "mix-2": [584, 2, true, 3], "fx-1": [333, 0, true], "fx-2": [333, 1, true], stream: [702, 0, true] },
+  "bus.color": { stereo: [496, 0, true], "mix-1": [586, 0, true, 1], "mix-2": [586, 2, true, 3], "fx-1": [335, 0, true], "fx-2": [335, 1, true], stream: [704, 0, true] },
 };
 const BUSES: Bus[] = ["stereo", "mix-1", "mix-2", "fx-1", "fx-2", "stream"];
 /** [read method, a raw reply, its value, a write value, its wire value, write method]. */
@@ -78,20 +79,21 @@ describe("bus controls (F05-B)", () => {
     }
   });
 
-  it("write each bound field once at its representative instance on every model; every other write is refused without traffic", async () => {
+  it("write each bound field once at its representative instance, and the partner next where it does not follow, on every model", async () => {
     for (const model of models) {
       for (const [id, buses] of Object.entries(TABLE)) {
         const [, , , value, wire, method] = SAMPLE[id] as [string, unknown, unknown, unknown, string, string];
         for (const bus of BUSES) {
           const entry = buses[bus];
-          const transport = new FakeTransport().script(method as "setNumeric", accepted);
+          const transport = new FakeTransport().script(method as "setNumeric", accepted, accepted);
           const result = writeAny(new OperationContext(transport, model), id, { bus }, value);
           const label = `${model} ${id} ${bus}`;
           if (entry?.[2] === true) {
             expect((await result).planned, label).toEqual(value);
-            expect(transport.calls.map(({ method: m, address, value: sent }) => ({ m, address, sent })), label).toEqual([
-              { m: method, address: { paramId: entry[0], x: "0", y: `${entry[1]}` }, sent: wire },
-            ]);
+            const ys = entry[3] === undefined ? [entry[1]] : [entry[1], entry[3]];
+            expect(transport.calls.map(({ method: m, address, value: sent }) => ({ m, address, sent })), label).toEqual(
+              ys.map((y) => ({ m: method, address: { paramId: entry[0], x: "0", y: `${y}` }, sent: wire })),
+            );
           } else {
             expect((await failureOf(result))?.code, label).toBe("unsupported_operation");
             expect(transport.calls, label).toEqual([]);
