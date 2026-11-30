@@ -1,6 +1,7 @@
 // The closed setting registry (K2-B): every catalog setting ID is bound to
 // exactly one handler, typed by its definition.
 
+import { recallSafeItem, recallSafeSafe, recallSafeSelection } from "./recall-safe.js";
 import {
   settingDefinitions,
   type SettingId,
@@ -153,6 +154,7 @@ import {
   deviceAutoPowerOffTime,
   deviceBrightness,
   deviceConsoleLock,
+  insertFxGuitarEngineOn,
   deviceDateFormat,
   deviceFollowUsb,
   deviceHdmiHdcp,
@@ -381,6 +383,10 @@ export const settingHandlers: SettingHandlers = {
   "device.sample-rate": deviceSampleRate,
   "device.follow-usb": deviceFollowUsb,
   "device.console-lock": deviceConsoleLock,
+  "insert-fx.guitar-engine.on": insertFxGuitarEngineOn,
+  "recall-safe.item": recallSafeItem,
+  "recall-safe.selection": recallSafeSelection,
+  "recall-safe.safe": recallSafeSafe,
   "knob.assignment": knobAssignment,
   "knob.bank": knobBank,
   "integration.active": integrationActive,

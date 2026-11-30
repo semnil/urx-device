@@ -17,6 +17,7 @@ import { OSCILLATOR_RULES } from "./oscillator.js";
 import { DEVICE_RULES } from "./device.js";
 import { INTEGRATION_RULES, KNOB_RULES } from "./integration-panel.js";
 import { SCENE_RECORDER_RULES } from "./scene-recorder.js";
+import { RECALL_SAFE_RULES } from "./recall-safe.js";
 import { DYNAMICS_RULES } from "./dynamics.js";
 import type { I64Text } from "./i64.js";
 import { EQ_RULES, type EQ_BANDS, type EQ_ONE_KNOB_TYPES } from "./eq.js";
@@ -177,6 +178,7 @@ export const settingDefinitions = frozen({
   "device.sample-rate": { readable: true, writable: true, rule: DEVICE_RULES["device.sample-rate"] },
   "device.follow-usb": { readable: true, writable: true, rule: DEVICE_RULES["device.follow-usb"] },
   "device.console-lock": { readable: true, writable: false, rule: DEVICE_RULES["device.console-lock"] },
+  "insert-fx.guitar-engine.on": { readable: true, writable: true, rule: DEVICE_RULES["insert-fx.guitar-engine.on"] },
   "knob.assignment": { readable: true, writable: true, rule: KNOB_RULES["knob.assignment"] },
   "knob.bank": { readable: true, writable: false, rule: KNOB_RULES["knob.bank"] },
   "integration.active": { readable: true, writable: false, rule: INTEGRATION_RULES["integration.active"] },
@@ -189,6 +191,9 @@ export const settingDefinitions = frozen({
   "recorder.card-present": { readable: true, writable: false, rule: SCENE_RECORDER_RULES["recorder.card-present"] },
   "recorder.track-count": { readable: true, writable: false, rule: SCENE_RECORDER_RULES["recorder.track-count"] },
   "recorder.source": { readable: true, writable: true, rule: SCENE_RECORDER_RULES["recorder.source"] },
+  "recall-safe.item": { readable: true, writable: true, rule: RECALL_SAFE_RULES["recall-safe.item"] },
+  "recall-safe.selection": { readable: true, writable: true, rule: RECALL_SAFE_RULES["recall-safe.selection"] },
+  "recall-safe.safe": { readable: true, writable: false, rule: RECALL_SAFE_RULES["recall-safe.safe"] },
 } as const satisfies Record<string, SettingDefinitionBase>);
 
 /** A known setting ID. */
@@ -262,6 +267,12 @@ export interface OutputTarget {
 
 /** A device-wide setting's target: no keys (F08-C). */
 export type DeviceTarget = Readonly<Record<PropertyKey, never>>;
+
+/** A Recall Safe row (F14-S): a channel by its number, or a bus. */
+export type RecallSafeRowTarget = { readonly channel: number } | { readonly bus: "stereo" | "mix-1" | "mix-2" | "fx-1" | "fx-2" | "stream" };
+
+/** One column of a Recall Safe row (F14-S). */
+export type RecallSafeItemTarget = RecallSafeRowTarget & { readonly item: string };
 
 /** A knob by bank 1…4 and panel letter (F12-K). */
 export interface KnobTarget {
@@ -580,6 +591,7 @@ export interface SettingTypes {
   "device.sample-rate": { target: DeviceTarget; value: number };
   "device.follow-usb": { target: DeviceTarget; value: boolean };
   "device.console-lock": { target: DeviceTarget; value: boolean };
+  "insert-fx.guitar-engine.on": { target: DeviceTarget; value: boolean };
   "knob.assignment": { target: KnobTarget; value: KnobAssignmentReading; input: KnobAssignment };
   "knob.bank": { target: DeviceTarget; value: number };
   "integration.active": { target: DeviceTarget; value: boolean };
@@ -592,6 +604,9 @@ export interface SettingTypes {
   "recorder.card-present": { target: DeviceTarget; value: boolean };
   "recorder.track-count": { target: DeviceTarget; value: number };
   "recorder.source": { target: TrackTarget; value: string };
+  "recall-safe.item": { target: RecallSafeItemTarget; value: "on" | "off" | "partial"; input: "on" | "off" };
+  "recall-safe.selection": { target: RecallSafeRowTarget; value: number };
+  "recall-safe.safe": { target: RecallSafeRowTarget; value: boolean };
 }
 
 // Every catalog ID has its types, and every typed ID is in the catalog.

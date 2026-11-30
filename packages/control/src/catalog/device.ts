@@ -42,4 +42,8 @@ export const DEVICE_RULES = frozen({
   "device.follow-usb": device(848, { kind: "switch" }),
   // Read only: no set, unlock or password operation.
   "device.console-lock": device(895, { kind: "switch" }),
+  // The input Guitar engine's On (697 y 1, F06-G-B) with no holder: an input holding Guitar Amp drives it by its INS FX ON;
+  // with none it stays as last left. Written with no holder and read back on URX44V (System 1.5.0.1); URX44 is taken as
+  // URX44V. Not bound on URX22, where only its following the selected type was read.
+  "insert-fx.guitar-engine.on": { target: "device", address: { paramId: 697, y: 1 }, value: { kind: "switch" }, models: URX44S },
 } as const satisfies Record<string, DeviceSettingRule>);
