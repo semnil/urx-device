@@ -140,7 +140,12 @@ export const PHASES: readonly { readonly phase: number; readonly settings: reado
   { phase: 10, settings: ["channel.name", "channel.color", "bus.name", "bus.color"] },
 ];
 
-export type OmissionReason = "excluded_by_scope" | "not_writable" | "inactive_bank" | "device_controlled";
+/**
+ * Why a setting is omitted (F18-R-A): `absent_from_file` for a setting a file
+ * written before System 1.5 lacks altogether (K36-4), `outside_write_range`
+ * for a file value the read takes and the write does not (K36-5).
+ */
+export type OmissionReason = "excluded_by_scope" | "not_writable" | "inactive_bank" | "device_controlled" | "absent_from_file" | "outside_write_range";
 
 /** Settings outside CURRENT coverage (L3, L4, F12-I, F18 and runtime state), with the reason they are reported under. */
 export const EXCLUDED: Readonly<Partial<Record<SettingId, OmissionReason>>> = {

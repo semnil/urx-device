@@ -13,7 +13,7 @@ import { INSERT_FX_PARAMETER_RULES } from "../catalog/insert-fx.js";
 import { OUTPUT_EQ_RULES } from "../catalog/output-eq.js";
 import type { FxParameterRule, InsertEffectRule } from "../catalog/rules.js";
 import { OperationFailureError, operationFailureOf } from "../operations/failure.js";
-import { decodeFileSetting, previewSetting, validateSetting, writeComponentsOf, type ReadArgs, type WriteArgs } from "../operations/registry.js";
+import { decodeFileSetting, previewSetting, settingHandlers, validateSetting, writeComponentsOf, type ReadArgs, type WriteArgs } from "../operations/registry.js";
 import { codecOf } from "../operations/rules.js";
 import { EXCLUDED, PHASES, type OmissionReason } from "./coverage.js";
 import { deviceDriven, fxParameterOrder, insertParameterOrder, k36Order } from "./order.js";
@@ -73,7 +73,54 @@ function invalid(): never {
   throw new OperationFailureError({ code: "invalid_input", phase: "preparation", progress: null });
 }
 
-/** Builds the plan, refusing the whole file before any write on a missing or invalid value or an over-limit plan. */
+/**
+ * The setting and target a file refusal is about (K36-8): the file value
+ * that was missing or invalid, or whose check refused it. Null for a refusal
+ * of the whole file (its structure, its size, its model).
+ */
+export interface FileRefusal {
+  readonly setting: SettingId;
+  readonly target: object;
+}
+
+/** `run` for the file value of `setting` at `target`: a refusal it throws names them (K36-8). */
+function about<T>(setting: SettingId, target: object, run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    const failure = operationFailureOf(error);
+    if (failure === undefined || failure.progress !== null) {
+      throw error;
+    }
+    throw new OperationFailureError<FileRefusal>({ code: failure.code, phase: failure.phase, progress: { setting, target } });
+  }
+}
+
+/** The refusal of the file value of `setting` at `target` (K36-8). */
+function invalidAt(setting: SettingId, target: object): never {
+  return about(setting, target, invalid);
+}
+
+/**
+ * Settings a file written before System 1.5 lacks (CUE Mode, the GEQ
+ * Limits): where the file holds no value of the setting's parameter at all,
+ * an `absent_from_file` omission instead of a refusal (K36-4).
+ */
+const SINCE_1_5: ReadonlySet<SettingId> = new Set<SettingId>(["cue.mode", "bus.geq.limit"]);
+
+/**
+ * Settings whose read takes values the write does not: a file value outside
+ * the write's range is an `outside_write_range` omission, not a refusal
+ * (K36-5: the HPF frequency outside 40…120 Hz).
+ */
+const READ_WIDER: ReadonlySet<SettingId> = new Set<SettingId>(["channel.hpf.frequency"]);
+
+/**
+ * Builds the plan, refusing the whole file before any write on a missing or
+ * invalid value, named by its setting and target (K36-8), or an over-limit
+ * plan; a setting a file before System 1.5 lacks, and an HPF frequency
+ * outside the write's range, are omitted instead (K36-4, K36-5).
+ */
 export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_ITEM_LIMIT): CurrentPlan {
   const chunk = file.current;
   const steps: PlannedStep[] = [];
@@ -87,9 +134,16 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
     room();
     omissions.push({ setting, target, component, reason });
   };
-  const value = (setting: SettingId, target: object) => writeValueOf(decodeFileSetting(chunk, model, ...([setting, target] as unknown as ReadArgs)));
+  const value = (setting: SettingId, target: object) =>
+    about(setting, target, () => writeValueOf(decodeFileSetting(chunk, model, ...([setting, target] as unknown as ReadArgs))));
+  /** Whether the file holds no value of the parameter `setting` stores at `target` (a file before System 1.5). */
+  const absent = (setting: SettingId, target: object) => {
+    const locate = (settingHandlers[setting] as { locate?: (model: string, target: object) => { at: { paramId: number; x: string } } }).locate;
+    const at = locate?.(model, target).at;
+    return at !== undefined && !chunk.params.has(at.paramId + Number(at.x));
+  };
   // F18-O: decided from the strictly decoded file values only.
-  const driven = deviceDriven((setting, target) => decodeFileSetting(chunk, model, ...([setting, target] as unknown as ReadArgs)));
+  const driven = deviceDriven((setting, target) => about(setting, target, () => decodeFileSetting(chunk, model, ...([setting, target] as unknown as ReadArgs))));
   // The file's rate is part of the plan: a missing or invalid one refuses the file here (L3).
   const fileRate = value("device.sample-rate", {}) as number;
 
@@ -100,7 +154,7 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
     const type = value("bus.eq.type", target) as string;
     const maxRateHz = eqType.value.limits?.[type]?.maxRateHz ?? null;
     if (maxRateHz !== null && fileRate > maxRateHz) {
-      invalid();
+      invalidAt("bus.eq.type", target);
     }
     if (type === "flex12-geq") {
       geqSelected.add(target.bus);
@@ -131,6 +185,11 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
         if (INSERT_ON.has(setting) && value(setting === "channel.insert-fx.on" ? "channel.insert-fx.type" : "bus.insert-fx.type", target) === "none") {
           continue;
         }
+        // A setting a file before System 1.5 lacks altogether is omitted, not refused (K36-4).
+        if (SINCE_1_5.has(setting) && absent(setting, target)) {
+          omit(setting, target, "absent_from_file");
+          continue;
+        }
         const requested = value(setting, target);
         const args = [setting, target, requested] as unknown as WriteArgs;
         let planned: unknown = null;
@@ -143,11 +202,17 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
           }
         } catch (error) {
           // A known write this target lacks (an unbound or read-only one) is an omission; a refused value refuses the file.
-          if (operationFailureOf(error)?.code === "unsupported_operation") {
+          const code = operationFailureOf(error)?.code;
+          if (code === "unsupported_operation") {
             omit(setting, target, "not_writable");
             continue;
           }
-          throw error;
+          // A value the read takes and the write does not is omitted where the design keeps it unsent (K36-5).
+          if (code === "invalid_input" && READ_WIDER.has(setting)) {
+            omit(setting, target, "outside_write_range");
+            continue;
+          }
+          return invalidAt(setting, target);
         }
         // A write of more than one required instance is one step per instance, in order, and an omission of it one
         // record per instance, with the same components (O11, F03-G).
@@ -202,20 +267,21 @@ function planFxParameters(
 ): void {
   const rule: FxParameterRule = FX_RETURN_RULES["bus.fx.parameter"];
   for (const bus of ["fx-1", "fx-2"] as const) {
-    const effect = decodeFileSetting(chunk, model, ...(["bus.fx.type", { bus }] as unknown as ReadArgs)) as string;
+    const effect = about("bus.fx.type", { bus }, () => decodeFileSetting(chunk, model, ...(["bus.fx.type", { bus }] as unknown as ReadArgs)) as string);
     const at = rule.buses[bus];
     const effectRule = rule.effects[effect];
     if (at === undefined || effectRule === undefined) {
-      return invalid();
+      return invalidAt("bus.fx.type", { bus });
     }
-    const raw = (slot: number) => {
+    // The file value of one parameter's slot; a missing one refuses the file at that parameter.
+    const raw = (slot: number, parameter: string) => {
       const stored = urxfValue(chunk, at.array, 0, slot);
-      return typeof stored === "number" ? `${stored}` : invalid();
+      return typeof stored === "number" ? `${stored}` : invalidAt("bus.fx.parameter", { bus, effect, parameter });
     };
     // The file's own values of the effect's parameters, which drive a Delay Time (F18-D-A).
     const decoded = (parameter: string) => {
       const field = effectRule.parameters[parameter];
-      return field === undefined || field.value.kind === "context-stops" ? undefined : codecOf(field.value).decode(raw(field.slot));
+      return field === undefined || field.value.kind === "context-stops" ? undefined : codecOf(field.value).decode(raw(field.slot, parameter));
     };
     // deviceDriven asks only for the Delay Time's own effect's Sync.
     const driven = deviceDriven((_setting, target) => decoded((target as { parameter: string }).parameter));
@@ -224,20 +290,23 @@ function planFxParameters(
       if (field === undefined) {
         continue;
       }
+      const target = { bus, effect, parameter };
       let requested: unknown;
       if (field.value.kind === "context-stops") {
-        const roomSize = Number(raw(12));
+        const roomSize = Number(raw(12, "room-size"));
         const table = field.value.contexts[effect]?.[roomSize];
-        requested = table === undefined ? invalid() : codecOf({ kind: "stops", unit: field.value.unit, stops: table, scale: field.value.scale, ordinal: 0 }).decode(raw(field.slot));
+        requested =
+          table === undefined
+            ? invalidAt("bus.fx.parameter", { bus, effect, parameter: "room-size" })
+            : codecOf({ kind: "stops", unit: field.value.unit, stops: table, scale: field.value.scale, ordinal: 0 }).decode(raw(field.slot, parameter));
       } else {
-        requested = codecOf(field.value).decode(raw(field.slot));
+        requested = codecOf(field.value).decode(raw(field.slot, parameter));
       }
       if (requested === undefined) {
-        invalid();
+        invalidAt("bus.fx.parameter", target);
       }
-      const target = { bus, effect, parameter };
       // Every stored value is checked before any write, an omitted Delay Time included (F18-D-A, F18-V).
-      validateSetting(model, ...(["bus.fx.parameter", target, requested] as unknown as WriteArgs));
+      about("bus.fx.parameter", target, () => validateSetting(model, ...(["bus.fx.parameter", target, requested] as unknown as WriteArgs)));
       if (driven("bus.fx.parameter", target)) {
         omit("bus.fx.parameter", target, "device_controlled");
         continue;
@@ -276,29 +345,26 @@ function planInsertParameters(
   // Each engine the file's selectors include, at its first holder, in canonical holder order.
   const engines = new Map<number, { holder: object; effect: string; rule: InsertEffectRule }>();
   for (const holder of holders) {
-    const effect = decodeFileSetting(chunk, model, ...([type, holder] as unknown as ReadArgs)) as string;
+    const effect = about(type, holder, () => decodeFileSetting(chunk, model, ...([type, holder] as unknown as ReadArgs)) as string);
     if (effect === "none") {
       continue;
     }
-    const effectRule = (Object.hasOwn(effects, effect) ? effects[effect] : undefined) ?? invalid();
+    const effectRule = (Object.hasOwn(effects, effect) ? effects[effect] : undefined) ?? invalidAt(type, holder);
     const first = engines.get(effectRule.engine);
     if (first === undefined) {
       engines.set(effectRule.engine, { holder, effect, rule: effectRule });
     } else if (first.rule.layout !== effectRule.layout) {
-      // An incompatible layout on one engine is not resolved by any selection (F18-X-A).
-      invalid();
+      // An incompatible layout on one engine is not resolved by any selection (F18-X-A): refused at the later holder.
+      invalidAt(type, holder);
     }
   }
   for (const { holder, effect, rule: effectRule } of engines.values()) {
-    const raw = (slot: number) => {
-      const stored = urxfValue(chunk, effectRule.engine, 0, slot);
-      return typeof stored === "number" ? `${stored}` : invalid();
-    };
     // Every field, a band parameter once per band, in K36 order, each decoded strictly and checked.
     const fields = insertParameterOrder(setting, effect).map((field) => {
-      const requested = codecOf(field.value).decode(raw(field.slot)) ?? invalid();
       const target = { ...holder, effect, parameter: field.parameter, ...(field.band === undefined ? {} : { band: field.band }) };
-      validateSetting(model, ...([setting, target, requested] as unknown as WriteArgs));
+      const stored = urxfValue(chunk, effectRule.engine, 0, field.slot);
+      const requested = (typeof stored === "number" ? codecOf(field.value).decode(`${stored}`) : undefined) ?? invalidAt(setting, target);
+      about(setting, target, () => validateSetting(model, ...([setting, target, requested] as unknown as WriteArgs)));
       return { ...field, requested, target };
     });
     // The file's own values of the layout, which drive the 1-knob's manual parameters and Pitch Fix's notes (F18-X-A, F18-N-A).
