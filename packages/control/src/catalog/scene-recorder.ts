@@ -6,8 +6,10 @@ import { frozen } from "./frozen.js";
 import { sourceLaneRule } from "./output-routing.js";
 import type { DeviceSettingRule, SelectorRule, TrackSettingRule } from "./rules.js";
 
-/** User scenes 0…62, Initial Data 32768, presets 32769…32771: the 67 references. */
-const SCENE_TOKENS = ["initial", ...Array.from({ length: 63 }, (_, index) => `user-${index + 1}`), "preset-1", "preset-2", "preset-3"];
+/** User scenes 0…62, Initial Data 32768, presets 32769…32775: the 71 references. Presets 4…7 are the ones System
+ *  1.5.0.1 reports (URX22 and URX44V). */
+const PRESETS = [1, 2, 3, 4, 5, 6, 7] as const;
+const SCENE_TOKENS = ["initial", ...Array.from({ length: 63 }, (_, index) => `user-${index + 1}`), ...PRESETS.map((n) => `preset-${n}`)];
 
 const SCENE: SelectorRule = {
   kind: "selector",
@@ -15,7 +17,7 @@ const SCENE: SelectorRule = {
   choices: [
     { token: "initial", raw: "32768" },
     ...Array.from({ length: 63 }, (_, index) => ({ token: `user-${index + 1}`, raw: `${index}` })),
-    ...[1, 2, 3].map((n) => ({ token: `preset-${n}`, raw: `${32768 + n}` })),
+    ...PRESETS.map((n) => ({ token: `preset-${n}`, raw: `${32768 + n}` })),
   ],
 };
 
