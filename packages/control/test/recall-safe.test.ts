@@ -4,7 +4,7 @@ import { EXCLUDED } from "../src/composition/coverage.js";
 import { targetsOf } from "../src/composition/targets.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
-import { decodeFileSetting, dryRunSetting, previewSetting, readSetting, settingHandlers, storedValueDecoder, writeSetting, writeStoredValues, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
+import { decodeFileSetting, dryRunSetting, previewSetting, readSetting, readStoredValues, settingHandlers, storedValueDecoder, writeSetting, writeStoredValues, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
 import type { ParameterAddress, TransportRequest } from "../src/operations/transport.js";
 import { FakeTransport } from "./fake-transport.js";
 
@@ -212,6 +212,33 @@ describe("Recall Safe (F14-S)", () => {
     expect(storedValueDecoder("URX44V", "recall-safe.item", { channel: 1, item: "name" })?.({ kind: "numeric", value: "1048576" })).toBe("on");
     expect(storedValueDecoder("URX44V", "recall-safe.selection", { channel: 1 })?.({ kind: "numeric", value: "4294967296" })).toBeUndefined();
     expect(storedValueDecoder("URX44V", "recall-safe.safe", { channel: 1 })?.({ kind: "numeric", value: "0" })).toBe(false);
+  });
+
+  it("read a row's selection as stored and write it back as given, for a column and for the whole row", async () => {
+    for (const id of ["recall-safe.item", "recall-safe.selection"] as const) {
+      const target = id === "recall-safe.item" ? { bus: "stereo", item: "name" } : { bus: "stereo" };
+      const transport = new FakeTransport().script("getNumeric", read("1048580")).script("setNumeric", accepted);
+      const c = new OperationContext(transport, "URX44V");
+      const stored = await readStoredValues(c, id, target);
+      expect(stored, id).toEqual([{ kind: "numeric", value: "1048580" }]);
+      expect(await writeStoredValues(c, id, target, stored), id).toMatchObject({ outcome: "accepted" });
+      expect(transport.calls.map((call) => [call.method, call.address, call.value]), id).toEqual([
+        ["getNumeric", at(753, 0), undefined],
+        ["setNumeric", at(753, 0), "1048580"],
+      ]);
+    }
+  });
+
+  it("check each setting's target with no traffic, and decode no stored value that is not an integer", () => {
+    expect(() => settingHandlers["recall-safe.item"].check?.("URX44V", { channel: 5, item: "processing" })).not.toThrow();
+    expect(() => settingHandlers["recall-safe.selection"].check?.("URX44V", { bus: "fx-2" })).not.toThrow();
+    expect(() => settingHandlers["recall-safe.safe"].check?.("URX44V", { bus: "stream" })).not.toThrow();
+    for (const id of ["recall-safe.selection", "recall-safe.safe"] as const) {
+      expect(operationFailureOf((() => { try { settingHandlers[id].check?.("URX22", { channel: 11 }); } catch (error) { return error; } })())?.code, id).toBe("invalid_input");
+    }
+    expect(storedValueDecoder("URX44V", "recall-safe.item", { channel: 1, item: "name" })?.({ kind: "numeric", value: "1.5" })).toBeUndefined();
+    expect(storedValueDecoder("URX44V", "recall-safe.safe", { channel: 1 })?.({ kind: "numeric", value: "x" })).toBeUndefined();
+    expect(storedValueDecoder("URX44V", "recall-safe.safe", { channel: 1 })?.({ kind: "text", value: "1" })).toBeUndefined();
   });
 
   it("read a row's [Safe] and expose no write path for it", async () => {
