@@ -79,7 +79,7 @@ describe("recorder (F16-R)", () => {
     }
   });
 
-  it("read every track's source lane and write the 19 writable ones once at (736, 0, N − 1)", async () => {
+  it("read every track's source lane and write the 25 writable ones once at (736, 0, N − 1)", async () => {
     for (let track = 1; track <= 16; track += 1) {
       expect(await observe("recorder.source", "289", "URX44", { track })).toEqual({ value: "mix-1-right", address: { paramId: 736, x: "0", y: `${track - 1}` } });
     }
@@ -94,6 +94,8 @@ describe("recorder (F16-R)", () => {
       ["channel-11-right", "11"],
       ["stereo-left", "256"],
       ["mix-2-right", "291"],
+      ["stream-left", "258"],
+      ["monitor-2-right", "339"],
     ] as const;
     for (const [token, raw] of writable) {
       const transport = new FakeTransport().script("setNumeric", accepted);
@@ -101,9 +103,9 @@ describe("recorder (F16-R)", () => {
       expect(transport.calls.map(({ address, value }) => ({ address, value })), token).toEqual([{ address: { paramId: 736, x: "0", y: "8" }, value: raw }]);
     }
     const plan = (value: unknown, target: object = { track: 1 }, model = "URX44") => previewSetting(model, ...(["recorder.source", target, value] as unknown as WriteArgs));
+    expect(plan("stream-left").planned).toBe("stream-left");
+    expect(plan("monitor-2-right").planned).toBe("monitor-2-right");
     for (const [value, code] of [
-      ["stream-left", "unsupported_operation"],
-      ["monitor-2-right", "unsupported_operation"],
       ["channel-6", "invalid_input"],
       ["stereo", "invalid_input"],
     ] as const) {
@@ -146,21 +148,19 @@ describe("recorder sources on every track (F16-R)", () => {
     ["mix-1-right", "289"],
     ["mix-2-left", "290"],
     ["mix-2-right", "291"],
+    // The unit takes and holds a STREAM or MONITOR lane at every track over the link.
+    ["stream-left", "258"],
+    ["stream-right", "259"],
+    ["monitor-1-left", "336"],
+    ["monitor-1-right", "337"],
+    ["monitor-2-left", "338"],
+    ["monitor-2-right", "339"],
   ];
-  const READ_ONLY = ["monitor-1-left", "monitor-1-right", "monitor-2-left", "monitor-2-right", "stream-left", "stream-right"];
 
   // It reads every lane at every track on both models, which on a machine whose cores are busy elsewhere can outlast
   // vitest's 5 s default.
   it("read every lane, plain or tagged, at every track on both models with one GET", async () => {
-    const READ_ONLY_RAW: [string, string][] = [
-      ["monitor-1-left", "336"],
-      ["monitor-1-right", "337"],
-      ["monitor-2-left", "338"],
-      ["monitor-2-right", "339"],
-      ["stream-left", "258"],
-      ["stream-right", "259"],
-    ];
-    const lanes = [...WRITABLE, ...READ_ONLY_RAW];
+    const lanes = WRITABLE;
     expect(lanes.length).toBe(25);
     for (const model of ["URX44", "URX44V"] as const) {
       for (let track = 1; track <= 16; track += 1) {
@@ -188,8 +188,8 @@ describe("recorder sources on every track (F16-R)", () => {
     }
   }, 30_000);
 
-  it("write each of the 19 writable lanes once at the named track, on both models", async () => {
-    expect(WRITABLE.length).toBe(19);
+  it("write each of the 25 lanes once at the named track, on both models", async () => {
+    expect(WRITABLE.length).toBe(25);
     for (const model of ["URX44", "URX44V"] as const) {
       for (let track = 1; track <= 16; track += 1) {
         for (const [token, raw] of WRITABLE) {
@@ -205,18 +205,8 @@ describe("recorder sources on every track (F16-R)", () => {
     }
   });
 
-  it("refuse the read-only lanes on every track before any request, and report a failed write once", async () => {
+  it("report a failed write once", async () => {
     for (const model of ["URX44", "URX44V"] as const) {
-      for (let track = 1; track <= 16; track += 1) {
-        for (const token of READ_ONLY) {
-          const label = `${model} ${track} ${token}`;
-          const args = ["recorder.source", { track }, token] as unknown as WriteArgs;
-          expect(() => previewSetting(model, ...args), label).toThrow(/unsupported_operation/);
-          const none = new FakeTransport();
-          expect((await failed(writeSetting(new OperationContext(none, model), ...args)))?.code, label).toBe("unsupported_operation");
-          expect(none.calls, label).toEqual([]);
-        }
-      }
       // A rejection or a timeout is the operation's result: one request, no resend.
       for (const [record, code] of [
         [{ kind: "failure", failure: { kind: "cause", code: "device_rejected", phase: "response" }, evidence: { state: "rejected", responseCode: "9" } }, "device_rejected"],
