@@ -89,6 +89,8 @@ const INSERT_PHASE = 6;
 const GEQ_PHASE = 5;
 /** The phase of the jacks, whose phantom and HI-Z switches go Off before On. */
 const JACK_PHASE = 3;
+/** The listening controls' phase, which ends with the oscillator's settings in their listed order (K36-6). */
+const LISTENING_PHASE = 8;
 
 /**
  * `items` in K36 order: phase by phase. Within a phase, its targets in
@@ -118,13 +120,19 @@ export function k36Order<T extends { readonly setting: SettingId; readonly targe
     }
     return phase === JACK_PHASE ? 4 : 0;
   };
-  const keyed = placed.map(({ item, phase }, order) => {
+  const keyed = placed.map(({ item, phase, place }, order) => {
     if (phase === INSERT_PHASE || phase === Number.POSITIVE_INFINITY) {
       return { item, phase, entity: 0, rank: 0, order };
     }
     const { kind, position } = entityOf(item.target);
     // Every phase number phaseOf gives here is a PHASES entry's, so it has its ranks.
     const ranks = KIND_RANKS.get(phase) as ReadonlyMap<string, number>;
+    // The oscillator comes last in its phase, setting by setting as listed: its level before its destinations.
+    if (phase === LISTENING_PHASE && item.setting.startsWith("oscillator.")) {
+      // A destination's sides go left, then right, whichever order the caller gave them in.
+      const side = (item.target as { side?: string }).side === "right" ? 1 : 0;
+      return { item, phase, entity: (ranks.size + 1) * 100_000 + place * 1_000 + position * 2 + side, rank: 0, order };
+    }
     // A target of a kind none of the phase's settings names comes after the kinds they name.
     const kindRank = ranks.get(kind) ?? ranks.size;
     return { item, phase, entity: kindRank * 100_000 + position, rank: rank(phase, item), order };
