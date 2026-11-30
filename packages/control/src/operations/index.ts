@@ -15,7 +15,7 @@ export type * from "./transport.js";
 export { cleanupFailureOf, validateDeviceList, validateDiscovery, validateLifecycle } from "./lifecycle.js";
 export type * from "./lifecycle.js";
 export { PLAN_ITEM_LIMIT, planCurrent } from "../composition/plan.js";
-export type { CurrentPlan, Omission, PlannedStep } from "../composition/plan.js";
+export type { CurrentPlan, FileRefusal, Omission, PlannedStep } from "../composition/plan.js";
 export { applyCurrent } from "../composition/apply.js";
 export { PendingEffects } from "../composition/effects.js";
 export type { PlannedWrite } from "../composition/effects.js";

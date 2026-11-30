@@ -336,6 +336,147 @@ describe("CURRENT composition (K36, F18)", () => {
     }
   });
 
+  it("name the setting and target a refused file value is at, and none for a refusal of the whole file (K36-8)", () => {
+    const refusalOf = (file: UrxfFile, model: Model, limit?: number) => {
+      try {
+        planCurrent(file, model, limit);
+        return "planned";
+      } catch (error) {
+        const failure = operationFailureOf(error);
+        return { code: failure?.code, progress: failure?.progress };
+      }
+    };
+    for (const model of models) {
+      const at = (setting: string, target: object) => {
+        const { at: address } = (settingHandlers as unknown as Record<string, { locate: Locate }>)[setting]?.locate(model, target) as { at: { paramId: number; x: string; y: string } };
+        return `${address.paramId + Number(address.x)}:${address.y}`;
+      };
+      for (const [setting, target, raw] of [
+        ["channel.fader", { channel: 1 }, 99999],
+        ["cue.mode", {}, 7],
+        ["device.sample-rate", {}, 1234],
+        ["bus.name", { bus: "stereo" }, 5],
+      ] as const) {
+        expect(refusalOf(synthesize(model, { [at(setting, target)]: raw }), model), `${model} ${setting}`).toEqual({ code: "invalid_input", progress: { setting, target } });
+      }
+      // A selected bank above its rate limit refuses at the bus's EQ Type (F18-G-A).
+      expect(refusalOf(synthesize(model, { "497:0": 2, [at("device.sample-rate", {})]: 96000 }), model), model).toEqual({
+        code: "invalid_input",
+        progress: { setting: "bus.eq.type", target: { bus: "stereo" } },
+      });
+      // An FX-return parameter's slot, at its own parameter, on each FX bus.
+      const fxAt = (effect: string, slot: number) =>
+        Object.entries((FX_RETURN_RULES["bus.fx.parameter"].effects as Record<string, { parameters: Record<string, { slot: number } | undefined> } | undefined>)[effect]?.parameters ?? {}).find(
+          ([, field]) => field?.slot === slot,
+        )?.[0];
+      for (const [bus, array, effect, slot, raw] of [
+        ["fx-1", 681, "rev-x-hall", 7, "x"],
+        ["fx-1", 681, "rev-x-hall", 7, 99999],
+        ["fx-2", 685, "rev-r3-hall", 9, 99999],
+      ] as const) {
+        const parameter = fxAt(effect, slot);
+        expect(parameter, `${effect} ${slot}`).toBeDefined();
+        expect(refusalOf(synthesize(model, { [`${array}:${slot}`]: raw }), model), `${model} ${effect} ${slot} ${raw}`).toEqual({
+          code: "invalid_input",
+          progress: { setting: "bus.fx.parameter", target: { bus, effect, parameter } },
+        });
+      }
+      // A REV-X Room Size outside the time tables refuses at the Room Size, which decodes the time.
+      expect(refusalOf(synthesize(model, { "681:12": 999 }), model), model).toEqual({
+        code: "invalid_input",
+        progress: { setting: "bus.fx.parameter", target: { bus: "fx-1", effect: "rev-x-hall", parameter: "room-size" } },
+      });
+      const clean = synthesize(model, { "135:0": 256 });
+      expect(refusalOf(clean, model), model).toBe("planned");
+      // An Insert-FX parameter's slot, at its own parameter, and at its band for a band parameter.
+      const insertAt = (setting: "channel.insert-fx.parameter" | "bus.insert-fx.parameter", effect: string, slot: number) => {
+        const field = insertParameterOrder(setting, effect).find((each) => each.slot === slot);
+        return field === undefined ? undefined : { parameter: field.parameter, ...(field.band === undefined ? {} : { band: field.band }) };
+      };
+      for (const [setting, holder, overrides, engine, effect, slot] of [
+        ["channel.insert-fx.parameter", { channel: 1 }, { "135:0": 256 }, 697, "clean", 9],
+        ["bus.insert-fx.parameter", { bus: "stereo" }, { "578:0": 1792 }, 693, "multi-band-comp", 26],
+        ["bus.insert-fx.parameter", { bus: "stereo" }, { "578:0": 1792 }, 693, "multi-band-comp", 8],
+      ] as const) {
+        const field = insertAt(setting, effect, slot);
+        expect(field, `${effect} ${slot}`).toBeDefined();
+        expect(refusalOf(synthesize(model, { ...overrides, [`${engine}:${slot}`]: "x" }), model), `${model} ${effect} ${slot}`).toEqual({
+          code: "invalid_input",
+          progress: { setting, target: { ...holder, effect, ...field } },
+        });
+      }
+      // Too many steps and omissions: the whole file, no setting.
+      expect(refusalOf(synthesize(model), model, 10), model).toEqual({ code: "invalid_input", progress: null });
+    }
+  });
+
+  it("omit CUE Mode and the GEQ Limits a file before System 1.5 lacks, and refuse one missing in part (K36-4)", () => {
+    const without = (file: UrxfFile, paramId: number, y?: number): UrxfFile => {
+      const params = new Map(
+        [...file.current.params].flatMap(([id, values]): [number, (number | string)[]][] =>
+          id !== paramId ? [[id, [...values]]] : y === undefined ? [] : [[id, values.map((value, index) => (index === y ? (undefined as never) : value))]],
+        ),
+      );
+      const current = { ...file.current, params: params as unknown as UrxfFile["current"]["params"] };
+      return { ...file, current, chunks: [current] };
+    };
+    for (const model of models) {
+      const locate = (setting: string, target: object) =>
+        ((settingHandlers as unknown as Record<string, { locate: Locate }>)[setting]?.locate(model, target) as { at: { paramId: number; x: string } }).at;
+      const cue = locate("cue.mode", {});
+      const noCue = planCurrent(without(synthesize(model), cue.paramId + Number(cue.x)), model);
+      expect(noCue.steps.filter((s) => s.setting === "cue.mode"), model).toEqual([]);
+      expect(noCue.omissions.filter((o) => o.setting === "cue.mode"), model).toEqual([{ setting: "cue.mode", target: {}, component: null, reason: "absent_from_file" }]);
+      // STEREO on Flex12GEQ with no Limit row: both sides omitted; its other GEQ settings stay live steps.
+      const limit = locate("bus.geq.limit", { bus: "stereo", side: "left" });
+      const geq = planCurrent(without(synthesize(model, { "497:0": 2 }), limit.paramId + Number(limit.x)), model);
+      expect(geq.omissions.filter((o) => o.setting === "bus.geq.limit" && (o.target as { bus: string }).bus === "stereo").map((o) => [(o.target as { side: string }).side, o.reason]), model).toEqual([
+        ["left", "absent_from_file"],
+        ["right", "absent_from_file"],
+      ]);
+      expect(geq.steps.some((s) => s.setting === "bus.geq.on" && (s.target as { bus: string }).bus === "stereo"), model).toBe(true);
+      // A row that is there with one value missing is a missing value: the file is refused at it.
+      try {
+        planCurrent(without(synthesize(model, { "497:0": 2 }), limit.paramId + Number(limit.x), 1), model);
+        expect.unreachable(model);
+      } catch (error) {
+        expect(operationFailureOf(error)?.progress, model).toEqual({ setting: "bus.geq.limit", target: { bus: "stereo", side: "right" } });
+      }
+      // Another setting missing altogether still refuses the file.
+      const fader = locate("channel.fader", { channel: 1 });
+      expect(() => planCurrent(without(synthesize(model), fader.paramId + Number(fader.x)), model), model).toThrow(/invalid_input/);
+    }
+  });
+
+  it("omit an HPF frequency the read takes outside 40 to 120 Hz, and refuse one outside the read's range (K36-5)", () => {
+    for (const model of models) {
+      for (const [raw, outcome] of [
+        [300, "outside_write_range"],
+        [1500, "outside_write_range"],
+        [400, "step"],
+        [100, "refused"],
+      ] as const) {
+        const label = `${model} ${raw}`;
+        try {
+          const plan = planCurrent(synthesize(model, { "26:0": raw }), model);
+          const hpf = (entries: readonly { setting: string; target: unknown }[]) =>
+            entries.filter((e) => e.setting === "channel.hpf.frequency" && (e.target as { channel: number }).channel === 1);
+          if (outcome === "step") {
+            expect(hpf(plan.steps).length, label).toBe(1);
+            expect(hpf(plan.omissions), label).toEqual([]);
+          } else {
+            expect(outcome, label).toBe("outside_write_range");
+            expect(hpf(plan.steps), label).toEqual([]);
+            expect(hpf(plan.omissions), label).toEqual([{ setting: "channel.hpf.frequency", target: { channel: 1 }, component: null, reason: "outside_write_range" }]);
+          }
+        } catch (error) {
+          expect(outcome, label).toBe("refused");
+          expect(operationFailureOf(error)?.progress, label).toEqual({ setting: "channel.hpf.frequency", target: { channel: 1 } });
+        }
+      }
+    }
+  });
+
   it("apply the GEQ bank only where the file's EQ Type is Flex12GEQ, as live phase-5 steps (F18-G-A)", () => {
     for (const model of models) {
       // STEREO and MIX 1 store Flex12GEQ (raw 2); MIX 2 stays PEQ.
@@ -1889,10 +2030,21 @@ describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
         return operationFailureOf(error)?.code;
       }
     };
-    expect(refusal("URX22", { "135:0": 256, "135:1": 257 })).toBe("invalid_input");
-    expect(refusal("URX44", { "135:0": 256, "135:3": 259 })).toBe("invalid_input");
-    expect(refusal("URX22", { "578:0": 1793, "671:0": 1792 })).toBe("invalid_input");
-    expect(refusal("URX22", { "578:0": NONE, "671:0": 1792, "671:2": 1794 })).toBe("invalid_input");
+    const refusedAt = (model: Model, overrides: Record<string, number | string>) => {
+      try {
+        planCurrent(synthesize(model, overrides), model);
+        return "planned";
+      } catch (error) {
+        const failure = operationFailureOf(error);
+        return { code: failure?.code, progress: failure?.progress };
+      }
+    };
+    // A conflict is an invalid file, refused at the later holder, whose selector made it (K36-8).
+    const conflict = (setting: string, target: object) => ({ code: "invalid_input", progress: { setting, target } });
+    expect(refusedAt("URX22", { "135:0": 256, "135:1": 257 })).toEqual(conflict("channel.insert-fx.type", { channel: 2 }));
+    expect(refusedAt("URX44", { "135:0": 256, "135:3": 259 })).toEqual(conflict("channel.insert-fx.type", { channel: 4 }));
+    expect(refusedAt("URX22", { "578:0": 1793, "671:0": 1792 })).toEqual(conflict("bus.insert-fx.type", { bus: "mix-1" }));
+    expect(refusedAt("URX22", { "578:0": NONE, "671:0": 1792, "671:2": 1794 })).toEqual(conflict("bus.insert-fx.type", { bus: "mix-2" }));
     // Compatible: the same Guitar variant, Pitch Fix and a Compander beside it; H and S on the outputs.
     expect(refusal("URX44V", { "135:0": 256, "135:1": 256, "135:2": 512, "135:3": 1793 })).toBe("planned");
     expect(refusal("URX22", { "578:0": 1793, "671:0": 1794, "671:2": NONE, "693:7": 100, "693:11": 100 })).toBe("planned");
