@@ -2099,6 +2099,90 @@ describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
     }
   });
 
+  it("wait before a step that reads a prerequisite for the import's own write of it to be announced, at most 300 ms, by the transport's delay (K36-9)", async () => {
+    const model: Model = "URX44";
+    // STEREO on Flex12GEQ: its EQ Type write, then the GEQ steps, which read the EQ Type first.
+    const plan = planCurrent(synthesize(model, { "497:0": 2 }), model);
+    const stereo = { ...plan, steps: plan.steps.filter((s) => s.phase === 5 && (s.target as { bus: string }).bus === "stereo"), omissions: [] };
+    expect(stereo.steps[0]?.setting, model).toBe("bus.eq.type");
+    class Unit extends FakeTransport {
+      readonly events: string[] = [];
+      announce = true;
+      readonly delays: number[] = [];
+      override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
+        this.events.push(`get ${address.paramId}`);
+        this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
+        const value = ({ 895: "0", 766: "48000", 497: "2" } as Record<number, string>)[address.paramId] ?? "0";
+        return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
+      }
+      override setNumeric(address: { paramId: number; x: string; y: string }, value: string, request: Parameters<FakeTransport["setNumeric"]>[2]): Promise<unknown> {
+        this.events.push(`set ${address.paramId}`);
+        this.calls.push({ method: "setNumeric", address: address as never, value: value as never, ticket: request.requestTicket });
+        // The unit announces the write before it answers it.
+        if (this.announce) this.notify({ kind: "numeric", address: address as never, value } as never);
+        return Promise.resolve({ kind: "success", value: null, evidence: { state: "accepted" } });
+      }
+    }
+    // Announced: the wait ends on the notification; a delay that never ends would hang the import otherwise.
+    const heard = Object.assign(new Unit(), { delay: (ms: number) => ((heard.delays.push(ms), new Promise<void>(() => {}))) });
+    let context = new OperationContext(heard, model);
+    let guard = await ConsoleLockGuard.open(context);
+    let result = await applyCurrent(context, stereo, { guard });
+    await guard.release();
+    expect(result.error, "heard").toBeNull();
+    const importSubscription = (unit: Unit) => unit.subscriptions.find((s) => s.addresses.some((a) => a.paramId === 766))?.addresses.map((a) => a.paramId);
+    expect(importSubscription(heard), "heard").toContain(497);
+    // Not announced: the first GEQ step waits once, up to 300 ms from the EQ Type's send, then reads it.
+    const silent = Object.assign(new Unit(), { delay: (ms: number) => (silent.delays.push(ms), silent.events.push("delay"), Promise.resolve()) });
+    silent.announce = false;
+    context = new OperationContext(silent, model);
+    guard = await ConsoleLockGuard.open(context);
+    result = await applyCurrent(context, stereo, { guard });
+    await guard.release();
+    expect(result.error, "silent").toBeNull();
+    // The EQ Type, then the Link and each side's Limit, which the later GEQ steps read too: one wait after each.
+    const heads = stereo.steps.filter((s) => ["bus.eq.type", "bus.geq.link", "bus.geq.limit"].includes(s.setting)).length;
+    expect(silent.delays.length, "silent").toBe(heads);
+    for (const ms of silent.delays) {
+      expect(ms, "silent").toBeGreaterThan(0);
+      expect(ms, "silent").toBeLessThanOrEqual(300);
+    }
+    const typeWrite = silent.events.indexOf("set 497");
+    // The first wait comes after the EQ Type's write, ahead of the first GEQ step's read of it.
+    const firstWait = silent.events.indexOf("delay");
+    expect(firstWait, "silent").toBeGreaterThan(typeWrite);
+    expect(silent.events[firstWait + 1], "silent").toBe("get 497");
+    expect(silent.events.slice(typeWrite + 1, firstWait).every((event) => event.startsWith("set ")), "silent").toBe(true);
+    // Each wait comes right after a head's write and before the next step's read.
+    for (const [index, event] of silent.events.entries()) {
+      if (event === "delay") expect(silent.events[index + 1]?.startsWith("get "), `silent ${index}`).toBe(true);
+    }
+    // FX 1 on REV-X Hall: its type, then Room Size, which its Reverb Time reads: one wait after each, before their reads.
+    const fx = { ...plan, steps: plan.steps.filter((s) => s.phase === 7 && (s.target as { bus: string }).bus === "fx-1"), omissions: [] };
+    const roomSize = fx.steps.findIndex((s) => (s.target as { parameter?: string }).parameter === "room-size");
+    expect([fx.steps[0]?.setting, roomSize > 0], "fx").toEqual(["bus.fx.type", true]);
+    const reverb = Object.assign(new Unit(), { delay: (ms: number) => (reverb.delays.push(ms), reverb.events.push("delay"), Promise.resolve()) });
+    reverb.announce = false;
+    context = new OperationContext(reverb, model);
+    guard = await ConsoleLockGuard.open(context);
+    result = await applyCurrent(context, fx, { guard });
+    await guard.release();
+    expect(result.error, "fx").toBeNull();
+    expect(reverb.delays.length, "fx").toBe(2);
+    for (const [index, event] of reverb.events.entries()) {
+      if (event === "delay") expect(reverb.events[index + 1]?.startsWith("get "), `fx ${index}`).toBe(true);
+    }
+    // No delay on the transport: no wait, and the subscription is the rate's alone.
+    const plain = new Unit();
+    plain.announce = false;
+    context = new OperationContext(plain, model);
+    guard = await ConsoleLockGuard.open(context);
+    result = await applyCurrent(context, stereo, { guard });
+    await guard.release();
+    expect(result.error, "plain").toBeNull();
+    expect(importSubscription(plain), "plain").toEqual([766]);
+  });
+
   it("write a MIX name or color as its two instance steps, each alone, keeping the first when the second fails (O11)", async () => {
     for (const model of models) {
       const plan = planCurrent(synthesize(model), model);
