@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import type { DeviceSettingRule } from "../src/catalog/rules.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import { dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, settingHandlers, validateSetting, writeSetting, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
 import type { WritePlan } from "../src/operations/results.js";
+import { deviceRuleSetting } from "../src/operations/rules.js";
 import { FakeTransport } from "./fake-transport.js";
 
 const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
@@ -187,6 +189,19 @@ describe("device review fixes (PR #31)", () => {
         expect(none.calls, `${model} ${value}`).toEqual([]);
       }
     }
+  });
+
+  it("plan without a device on a model none of a setting's prerequisites applies to", () => {
+    // No catalog setting has a prerequisite of some models only now; a rule built here keeps the case.
+    const rule: DeviceSettingRule = {
+      target: "device",
+      address: { paramId: 900, y: 0 },
+      value: { kind: "switch" },
+      writePrerequisites: [{ paramId: 901, y: 0, models: ["URX44", "URX44V"], allowed: ["0"], refused: ["1"] }],
+    };
+    const setting = deviceRuleSetting<boolean>(rule);
+    expect(setting.plan("URX22", {}, true)).toEqual({ requested: true, planned: true });
+    expect(() => setting.plan("URX44", {}, true)).toThrow(/invalid_input/);
   });
 
   it("use the affected set as it was at the call, whatever the caller changes meanwhile", async () => {
