@@ -18,5 +18,6 @@ export const deviceHdmiHdcp = deviceRuleSetting<boolean>(DEVICE_RULES["device.hd
 export const deviceHdmiInputChannels = deviceRuleSetting<HdmiInputChannels>(DEVICE_RULES["device.hdmi-input-channels"]);
 export const deviceSampleRate = deviceRuleSetting<number>(DEVICE_RULES["device.sample-rate"]);
 export const deviceFollowUsb = deviceRuleSetting<boolean>(DEVICE_RULES["device.follow-usb"]);
+export const insertFxGuitarEngineOn = deviceRuleSetting<boolean>(DEVICE_RULES["insert-fx.guitar-engine.on"]);
 /** Read only (F20-L): no plan, write, validation or dry run is exposed. */
 export const deviceConsoleLock = readOnly(deviceRuleSetting<boolean>(DEVICE_RULES["device.console-lock"]));

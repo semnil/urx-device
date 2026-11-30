@@ -4,6 +4,7 @@
 // completion read the same rules offline, so neither restates them.
 
 import type { ChannelKind } from "./channels.js";
+import type { RecallSafeRule } from "./recall-safe.js";
 
 /**
  * Whether a write is bound: on every model (true), on none (false), or on
@@ -545,6 +546,7 @@ export interface PairSettingRule {
 }
 
 export type SettingRule =
+  | RecallSafeRule
   | InputSettingRule
   | SourceSettingRule
   | ChannelSideSettingRule

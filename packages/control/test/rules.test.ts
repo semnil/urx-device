@@ -1,3 +1,4 @@
+import { RECALL_SAFE_RULES } from "../src/catalog/recall-safe.js";
 import { settingHandlers } from "../src/operations/registry.js";
 import { type SelectorRule } from "../src/catalog/rules.js";
 import { validateSetting } from "../src/operations/registry.js";
@@ -39,7 +40,7 @@ const ruled = Object.entries(settingDefinitions as Record<string, SettingDefinit
 
 const allRules: Record<string, SettingRule> = {
   ...BASIC_RULES,
-  ...DYNAMICS_RULES, ...EQ_RULES, ...SSMCS_RULES, ...DUCKER_RULES, ...SEND_RULES, ...BUS_RULES, "channel.stereo-assign": CHANNEL_STEREO_ASSIGN_RULE, ...INSERT_FX_RULES, ...INSERT_FX_PARAMETER_RULES, ...FX_RETURN_RULES, ...OUTPUT_EQ_RULES, ...OUTPUT_PEQ_RULES, ...STREAM_DELAY_RULES, ...OUTPUT_SOURCE_RULES, ...MONITOR_RULES, ...CUE_RULES, ...OSCILLATOR_RULES, ...DEVICE_RULES, ...KNOB_RULES, ...INTEGRATION_RULES, ...SCENE_RECORDER_RULES };
+  ...DYNAMICS_RULES, ...EQ_RULES, ...SSMCS_RULES, ...DUCKER_RULES, ...SEND_RULES, ...BUS_RULES, "channel.stereo-assign": CHANNEL_STEREO_ASSIGN_RULE, ...INSERT_FX_RULES, ...INSERT_FX_PARAMETER_RULES, ...FX_RETURN_RULES, ...OUTPUT_EQ_RULES, ...OUTPUT_PEQ_RULES, ...STREAM_DELAY_RULES, ...OUTPUT_SOURCE_RULES, ...MONITOR_RULES, ...CUE_RULES, ...OSCILLATOR_RULES, ...DEVICE_RULES, ...KNOB_RULES, ...INTEGRATION_RULES, ...SCENE_RECORDER_RULES, ...RECALL_SAFE_RULES };
 
 /** The channel and band rules; send and bus rules, addressed per route or bus, have their own tests. */
 const addressed = ruled.flatMap(([id, rule]) =>

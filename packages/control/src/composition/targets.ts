@@ -87,6 +87,17 @@ export function targetsOf(rule: SettingRule, model: Model): object[] {
       return rule.models.includes(model) ? Array.from({ length: rule.tracks }, (_, index) => ({ track: index + 1 })) : [];
     case "knob":
       return Array.from({ length: rule.banks }, (_, bank) => rule.knobs.map((knob) => ({ bank: bank + 1, knob }))).flat();
+    case "recall-safe-row":
+    case "recall-safe-item": {
+      // The channels by C12 number, then the buses in the rule's order; an item target per column the row's kind has.
+      const rows = [
+        ...channels(model).map(({ channel, kind }) => ({ target: { channel }, kind: kind as string })),
+        ...Object.entries(rule.buses).map(([bus, row]) => ({ target: { bus }, kind: row.kind as string })),
+      ];
+      return rule.target === "recall-safe-row"
+        ? rows.map(({ target }) => target)
+        : rows.flatMap(({ target, kind }) => Object.keys(rule.items[kind as keyof typeof rule.items]).map((item) => ({ ...target, item })));
+    }
     case "fx-parameter":
       // Resolved from the file's selected effect per FX bus (F06-F, F18-R), not enumerated here.
       return [];
