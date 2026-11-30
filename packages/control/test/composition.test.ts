@@ -364,9 +364,23 @@ describe("CURRENT composition (K36, F18)", () => {
         code: "invalid_input",
         progress: { setting: "bus.eq.type", target: { bus: "stereo" } },
       });
-      // An FX-return parameter's slot and an Insert-FX parameter's, each at its own parameter.
-      expect(refusalOf(synthesize(model, { "681:7": "x" }), model), model).toMatchObject({ code: "invalid_input", progress: { setting: "bus.fx.parameter", target: { bus: "fx-1", effect: "rev-x-hall" } } });
-      expect(refusalOf(synthesize(model, { "681:7": 99999 }), model), model).toMatchObject({ code: "invalid_input", progress: { setting: "bus.fx.parameter", target: { bus: "fx-1", effect: "rev-x-hall" } } });
+      // An FX-return parameter's slot, at its own parameter, on each FX bus.
+      const fxAt = (effect: string, slot: number) =>
+        Object.entries((FX_RETURN_RULES["bus.fx.parameter"].effects as Record<string, { parameters: Record<string, { slot: number } | undefined> } | undefined>)[effect]?.parameters ?? {}).find(
+          ([, field]) => field?.slot === slot,
+        )?.[0];
+      for (const [bus, array, effect, slot, raw] of [
+        ["fx-1", 681, "rev-x-hall", 7, "x"],
+        ["fx-1", 681, "rev-x-hall", 7, 99999],
+        ["fx-2", 685, "rev-r3-hall", 9, 99999],
+      ] as const) {
+        const parameter = fxAt(effect, slot);
+        expect(parameter, `${effect} ${slot}`).toBeDefined();
+        expect(refusalOf(synthesize(model, { [`${array}:${slot}`]: raw }), model), `${model} ${effect} ${slot} ${raw}`).toEqual({
+          code: "invalid_input",
+          progress: { setting: "bus.fx.parameter", target: { bus, effect, parameter } },
+        });
+      }
       // A REV-X Room Size outside the time tables refuses at the Room Size, which decodes the time.
       expect(refusalOf(synthesize(model, { "681:12": 999 }), model), model).toEqual({
         code: "invalid_input",
@@ -374,10 +388,23 @@ describe("CURRENT composition (K36, F18)", () => {
       });
       const clean = synthesize(model, { "135:0": 256 });
       expect(refusalOf(clean, model), model).toBe("planned");
-      expect(refusalOf(synthesize(model, { "135:0": 256, "697:9": "x" }), model), model).toMatchObject({
-        code: "invalid_input",
-        progress: { setting: "channel.insert-fx.parameter", target: { channel: 1, effect: "clean" } },
-      });
+      // An Insert-FX parameter's slot, at its own parameter, and at its band for a band parameter.
+      const insertAt = (setting: "channel.insert-fx.parameter" | "bus.insert-fx.parameter", effect: string, slot: number) => {
+        const field = insertParameterOrder(setting, effect).find((each) => each.slot === slot);
+        return field === undefined ? undefined : { parameter: field.parameter, ...(field.band === undefined ? {} : { band: field.band }) };
+      };
+      for (const [setting, holder, overrides, engine, effect, slot] of [
+        ["channel.insert-fx.parameter", { channel: 1 }, { "135:0": 256 }, 697, "clean", 9],
+        ["bus.insert-fx.parameter", { bus: "stereo" }, { "578:0": 1792 }, 693, "multi-band-comp", 26],
+        ["bus.insert-fx.parameter", { bus: "stereo" }, { "578:0": 1792 }, 693, "multi-band-comp", 8],
+      ] as const) {
+        const field = insertAt(setting, effect, slot);
+        expect(field, `${effect} ${slot}`).toBeDefined();
+        expect(refusalOf(synthesize(model, { ...overrides, [`${engine}:${slot}`]: "x" }), model), `${model} ${effect} ${slot}`).toEqual({
+          code: "invalid_input",
+          progress: { setting, target: { ...holder, effect, ...field } },
+        });
+      }
       // Too many steps and omissions: the whole file, no setting.
       expect(refusalOf(synthesize(model), model, 10), model).toEqual({ code: "invalid_input", progress: null });
     }
@@ -2003,10 +2030,19 @@ describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
         return operationFailureOf(error)?.code;
       }
     };
-    expect(refusal("URX22", { "135:0": 256, "135:1": 257 })).toBe("invalid_input");
-    expect(refusal("URX44", { "135:0": 256, "135:3": 259 })).toBe("invalid_input");
-    expect(refusal("URX22", { "578:0": 1793, "671:0": 1792 })).toBe("invalid_input");
-    expect(refusal("URX22", { "578:0": NONE, "671:0": 1792, "671:2": 1794 })).toBe("invalid_input");
+    const refusedAt = (model: Model, overrides: Record<string, number | string>) => {
+      try {
+        planCurrent(synthesize(model, overrides), model);
+        return "planned";
+      } catch (error) {
+        return operationFailureOf(error)?.progress;
+      }
+    };
+    // A conflict is refused at the later holder, whose selector made it (K36-8).
+    expect(refusedAt("URX22", { "135:0": 256, "135:1": 257 })).toEqual({ setting: "channel.insert-fx.type", target: { channel: 2 } });
+    expect(refusedAt("URX44", { "135:0": 256, "135:3": 259 })).toEqual({ setting: "channel.insert-fx.type", target: { channel: 4 } });
+    expect(refusedAt("URX22", { "578:0": 1793, "671:0": 1792 })).toEqual({ setting: "bus.insert-fx.type", target: { bus: "mix-1" } });
+    expect(refusedAt("URX22", { "578:0": NONE, "671:0": 1792, "671:2": 1794 })).toEqual({ setting: "bus.insert-fx.type", target: { bus: "mix-2" } });
     // Compatible: the same Guitar variant, Pitch Fix and a Compander beside it; H and S on the outputs.
     expect(refusal("URX44V", { "135:0": 256, "135:1": 256, "135:2": 512, "135:3": 1793 })).toBe("planned");
     expect(refusal("URX22", { "578:0": 1793, "671:0": 1794, "671:2": NONE, "693:7": 100, "693:11": 100 })).toBe("planned");
