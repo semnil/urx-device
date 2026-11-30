@@ -4,8 +4,27 @@ import { EXCLUDED } from "../src/composition/coverage.js";
 import { targetsOf } from "../src/composition/targets.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
-import { dryRunSetting, previewSetting, readSetting, settingHandlers, writeSetting, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
+import { decodeFileSetting, dryRunSetting, previewSetting, readSetting, settingHandlers, storedValueDecoder, writeSetting, writeStoredValues, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
+import type { ParameterAddress, TransportRequest } from "../src/operations/transport.js";
 import { FakeTransport } from "./fake-transport.js";
+
+/** A unit that holds one selection: reads answer what it holds now, writes take effect in the order they arrive. */
+class HeldSelection extends FakeTransport {
+  held: string;
+  constructor(initial: string) {
+    super();
+    this.held = initial;
+  }
+  override getNumeric(address: ParameterAddress, request: TransportRequest): Promise<unknown> {
+    this.script("getNumeric", read(this.held));
+    return super.getNumeric(address, request);
+  }
+  override setNumeric(address: ParameterAddress, value: string, request: TransportRequest): Promise<unknown> {
+    this.held = value;
+    this.script("setNumeric", accepted);
+    return super.setNumeric(address, value, request);
+  }
+}
 
 const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
 const accepted = { kind: "success", value: null, evidence: { state: "accepted" } };
@@ -116,6 +135,56 @@ describe("Recall Safe (F14-S)", () => {
     for (const value of [-1, 4294967296, 1.5, "abc"]) {
       expect((await failureOf(writeAny(new OperationContext(new FakeTransport(), "URX22"), "recall-safe.selection", { channel: 1 }, value)))?.code, String(value)).toBe("invalid_input");
     }
+  });
+
+  it("run two changes of one row on one connection one after the other, so neither undoes the other", async () => {
+    for (const [initial, changes, final] of [
+      ["0", [["ch-level", "on"], ["ch-on", "on"]], "3"],
+      ["3", [["ch-level", "off"], ["ch-on", "off"]], "0"],
+      ["1", [["ch-level", "off"], ["ch-on", "on"]], "2"],
+    ] as const) {
+      const transport = new HeldSelection(initial);
+      await Promise.all(changes.map(([item, value]) => writeAny(new OperationContext(transport, "URX44V"), "recall-safe.item", { channel: 1, item }, value)));
+      expect(transport.held, JSON.stringify(changes)).toBe(final);
+      expect(transport.calls.map((call) => call.method), JSON.stringify(changes)).toEqual(["getNumeric", "setNumeric", "getNumeric", "setNumeric"]);
+    }
+    // A whole-selection write and a stored write back take their turn too.
+    const transport = new HeldSelection("0");
+    await Promise.all([
+      writeAny(new OperationContext(transport, "URX44V"), "recall-safe.item", { channel: 1, item: "ch-on" }, "on"),
+      writeAny(new OperationContext(transport, "URX44V"), "recall-safe.selection", { channel: 1 }, 8),
+      writeStoredValues(new OperationContext(transport, "URX44V"), "recall-safe.selection", { channel: 1 }, [{ kind: "numeric", value: "16" }]),
+    ]);
+    expect(transport.calls.map((call) => [call.method, call.value])).toEqual([
+      ["getNumeric", undefined],
+      ["setNumeric", "2"],
+      ["setNumeric", "8"],
+      ["setNumeric", "16"],
+    ]);
+  });
+
+  it("take a whole selection as a number or a decimal, answering a decimal with its canonical form", async () => {
+    for (const requested of [17, { decimal: "17" }, { decimal: "17.0" }] as const) {
+      const transport = new FakeTransport().script("setNumeric", accepted);
+      const result = await writeAny(new OperationContext(transport, "URX44V"), "recall-safe.selection", { bus: "stereo" }, requested);
+      expect(transport.calls.map((call) => call.value), JSON.stringify(requested)).toEqual(["17"]);
+      expect(result.planned, JSON.stringify(requested)).toEqual(typeof requested === "number" ? 17 : { decimal: "17" });
+    }
+    for (const requested of [{ decimal: "1.5" }, { decimal: "4294967296" }, { decimal: "-1" }, "17"]) {
+      expect((await failureOf(writeAny(new OperationContext(new FakeTransport(), "URX44V"), "recall-safe.selection", { bus: "stereo" }, requested)))?.code, JSON.stringify(requested)).toBe("invalid_input");
+    }
+  });
+
+  it("decode a stored selection and [Safe] from a file or a notification as a read does, with no traffic", () => {
+    // A CURRENT chunk with CH 3's selection (745 y 2), MIX 2's selection (755 y 2) and MIX 2's [Safe] (754 y 2).
+    const chunk = { name: "CURRENT", label: "", params: new Map<number, readonly number[]>([[745, [0, 0, 16]], [755, [0, 0, 1048578]], [754, [0, 0, 1]]]) };
+    const fileValue = (id: string, target: object) => decodeFileSetting(chunk, "URX44V", ...([id, target] as unknown as ReadArgs));
+    expect(fileValue("recall-safe.item", { channel: 3, item: "to-mix" })).toBe("partial");
+    expect(fileValue("recall-safe.selection", { bus: "mix-2" })).toBe(1048578);
+    expect(fileValue("recall-safe.safe", { bus: "mix-2" })).toBe(true);
+    expect(storedValueDecoder("URX44V", "recall-safe.item", { channel: 1, item: "name" })?.({ kind: "numeric", value: "1048576" })).toBe("on");
+    expect(storedValueDecoder("URX44V", "recall-safe.selection", { channel: 1 })?.({ kind: "numeric", value: "4294967296" })).toBeUndefined();
+    expect(storedValueDecoder("URX44V", "recall-safe.safe", { channel: 1 })?.({ kind: "numeric", value: "0" })).toBe(false);
   });
 
   it("read a row's [Safe] and expose no write path for it", async () => {

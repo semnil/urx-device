@@ -2,9 +2,12 @@
 // selection: a read decodes the column's bits from one read of the selection;
 // a write reads the selection, sets or clears the column's bits, keeps every
 // other bit as read, and writes the whole value once (O10). A row's [Safe] is
-// read only. Built from the catalog rules.
+// read only. Every write of a row's selection on one connection runs after the
+// one before it ends, a column's read and write as one, so two changes of one
+// row never undo each other. Built from the catalog rules.
 
 import { channelIndex } from "../catalog/channels.js";
+import { canonicalRequest, integerOf, numericRequest } from "../catalog/decimal.js";
 import type { I64Text } from "../catalog/i64.js";
 import { RECALL_SAFE_RULES, type RecallSafeKind, type RecallSafeRule } from "../catalog/recall-safe.js";
 import type { OperationContext } from "./context.js";
@@ -44,10 +47,39 @@ function maskOf(rule: RecallSafeRule, kind: RecallSafeKind, item: unknown): bigi
   return bits === undefined ? refuse("unsupported_operation") : BigInt(bits);
 }
 
-/** A selection as the unit answered it: an integer of 32 bits, or an invalid response. */
+/** A selection as stored: an integer of 32 bits, or undefined. */
+function selectionValue(raw: I64Text): bigint | undefined {
+  const value = /^-?[0-9]+$/.test(raw) ? BigInt(raw) : -1n;
+  return value < 0n || value > SELECTION_MAX ? undefined : value;
+}
+
+/** A selection as the unit answered it, or an invalid response. */
 function selectionOf(raw: I64Text): bigint {
-  const value = BigInt(raw);
-  return value < 0n || value > SELECTION_MAX ? invalidResponse() : value;
+  return selectionValue(raw) ?? invalidResponse();
+}
+
+/** The writes of a row's selection in progress, by connection and address: each runs after the one before it ends. */
+const queues = new WeakMap<object, Map<string, Promise<unknown>>>();
+
+/** `run` once every earlier write of `at` on this connection has ended, whatever its outcome. */
+function exclusive<T>(context: OperationContext, at: ParameterAddress, run: () => Promise<T>): Promise<T> {
+  let byAddress = queues.get(context.transport);
+  if (byAddress === undefined) {
+    byAddress = new Map();
+    queues.set(context.transport, byAddress);
+  }
+  const key = `${at.paramId}:${at.x}:${at.y}`;
+  const before = byAddress.get(key) ?? Promise.resolve();
+  const result = before.then(run, run);
+  const settled = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  byAddress.set(key, settled);
+  void settled.then(() => {
+    if (byAddress.get(key) === settled) byAddress.delete(key);
+  });
+  return result;
 }
 
 /** A column's reading: every bit set, none, or some. */
@@ -65,6 +97,12 @@ function resolveItem(model: string, target: unknown): { at: ParameterAddress; ma
   const row = rowOf(itemRule, model, own);
   const mask = maskOf(itemRule, row.kind, own.item);
   return { at: address(itemRule.rows[row.kind].select, row.y), mask };
+}
+
+/** A column's reading of a stored selection, or undefined where it is no selection. */
+function columnValue(raw: I64Text, mask: bigint): "on" | "off" | "partial" | undefined {
+  const selection = selectionValue(raw);
+  return selection === undefined ? undefined : columnOf(selection, mask);
 }
 
 /** The value a write takes: on or off; `partial` is a reading only. */
@@ -96,7 +134,17 @@ export const recallSafeItem = {
   async writeStored(context: OperationContext, target: unknown, given: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
     const { at } = resolveItem(context.model, target);
     const stored = checkedStored([{ at, kind: "numeric" }], given);
-    return writeStoredAt(context, at, stored);
+    return exclusive(context, at, () => writeStoredAt(context, at, stored));
+  },
+  /** The address and decoding of a stored selection (a settings file), as the read decodes it; no traffic. */
+  locate(model: string, target: unknown): { at: ParameterAddress; text: boolean; decode: (raw: string) => "on" | "off" | "partial" | undefined } {
+    const { at, mask } = resolveItem(model, target);
+    return { at, text: false, decode: (raw) => columnValue(raw, mask) };
+  },
+  /** The decoding of a stored selection as a notification carries it, as the read decodes it; no traffic. */
+  decoder(model: string, target: unknown): (stored: StoredValue) => "on" | "off" | "partial" | undefined {
+    const { mask } = resolveItem(model, target);
+    return (stored) => (stored.kind === "numeric" ? columnValue(stored.value, mask) : undefined);
   },
   /** The plan without traffic: the column's requested state. The value sent depends on the selection read first. */
   plan(model: string, target: unknown, requested: "on" | "off"): WritePlan<"on" | "off"> {
@@ -119,9 +167,11 @@ export const recallSafeItem = {
   async write(context: OperationContext, target: unknown, requested: "on" | "off"): Promise<WriteResult<"on" | "off">> {
     const { at, mask } = resolveItem(context.model, target);
     const value = requestedOf(requested);
-    const selection = selectionOf((await readRawValue(context, at)).raw);
-    const next = value === "on" ? selection | mask : selection & ~mask & SELECTION_MAX;
-    return writeRaw(context, at, `${next}`, { requested: value, planned: value });
+    return exclusive(context, at, async () => {
+      const selection = selectionOf((await readRawValue(context, at)).raw);
+      const next = value === "on" ? selection | mask : selection & ~mask & SELECTION_MAX;
+      return writeRaw(context, at, `${next}`, { requested: value, planned: value });
+    });
   },
 };
 
@@ -135,10 +185,11 @@ function resolveRow(model: string, target: unknown, part: "safe" | "select"): Pa
 const resolveSafe = (model: string, target: unknown) => resolveRow(model, target, "safe");
 const resolveSelection = (model: string, target: unknown) => resolveRow(model, target, "select");
 
-/** The value a whole-selection write takes: an integer 0…4294967295, as a number or its decimal text. */
-function selectionRequested(requested: unknown): number {
-  const value = typeof requested === "number" ? requested : typeof requested === "string" && /^[0-9]+$/.test(requested) ? Number(requested) : Number.NaN;
-  return Number.isSafeInteger(value) && value >= 0 && value <= Number(SELECTION_MAX) ? value : refuse("invalid_input");
+/** A whole-selection write's integer 0…4294967295, a number or a decimal as the common API takes one, and the request in its own form. */
+function selectionRequested<V>(requested: V): { raw: bigint; value: V } {
+  const exact = numericRequest(requested);
+  const raw = exact === undefined ? undefined : integerOf(exact.exact);
+  return raw === undefined || raw < 0n || raw > SELECTION_MAX ? refuse("invalid_input") : { raw, value: canonicalRequest(requested) };
 }
 
 export const recallSafeSelection = {
@@ -161,20 +212,35 @@ export const recallSafeSelection = {
   },
   async writeStored(context: OperationContext, target: unknown, given: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
     const at = resolveSelection(context.model, target);
-    return writeStoredAt(context, at, checkedStored([{ at, kind: "numeric" }], given));
+    const stored = checkedStored([{ at, kind: "numeric" }], given);
+    return exclusive(context, at, () => writeStoredAt(context, at, stored));
   },
-  plan(model: string, target: unknown, requested: number): WritePlan<number> {
+  /** The address and decoding of a stored selection (a settings file); no traffic. */
+  locate(model: string, target: unknown): { at: ParameterAddress; text: boolean; decode: (raw: string) => number | undefined } {
+    return { at: resolveSelection(model, target), text: false, decode: (raw) => selectionNumber(raw) };
+  },
+  decoder(model: string, target: unknown): (stored: StoredValue) => number | undefined {
     resolveSelection(model, target);
-    const value = selectionRequested(requested);
+    return (stored) => (stored.kind === "numeric" ? selectionNumber(stored.value) : undefined);
+  },
+  plan<V>(model: string, target: unknown, requested: V): WritePlan<V> {
+    resolveSelection(model, target);
+    const { value } = selectionRequested(requested);
     return { requested: value, planned: value };
   },
   /** One write of the whole selection as given, with no read first. */
-  async write(context: OperationContext, target: unknown, requested: number): Promise<WriteResult<number>> {
+  async write<V>(context: OperationContext, target: unknown, requested: V): Promise<WriteResult<V>> {
     const at = resolveSelection(context.model, target);
-    const value = selectionRequested(requested);
-    return writeRaw(context, at, `${value}`, { requested: value, planned: value });
+    const { raw, value } = selectionRequested(requested);
+    return exclusive(context, at, () => writeRaw(context, at, `${raw}`, { requested: value, planned: value }));
   },
 };
+
+/** A stored selection as a number, or undefined. */
+function selectionNumber(raw: I64Text): number | undefined {
+  const selection = selectionValue(raw);
+  return selection === undefined ? undefined : Number(selection);
+}
 
 export const recallSafeSafe = {
   check(model: string, target: unknown): void {
@@ -183,6 +249,18 @@ export const recallSafeSafe = {
   /** The row's [Safe]: on where the value is not 0. */
   async read(context: OperationContext, target: unknown): Promise<Reading<boolean>> {
     const at = resolveSafe(context.model, target);
-    return readDecoded(context, at, (raw) => raw !== "0");
+    return readDecoded(context, at, safeOf);
+  },
+  locate(model: string, target: unknown): { at: ParameterAddress; text: boolean; decode: (raw: string) => boolean | undefined } {
+    return { at: resolveSafe(model, target), text: false, decode: safeOf };
+  },
+  decoder(model: string, target: unknown): (stored: StoredValue) => boolean | undefined {
+    resolveSafe(model, target);
+    return (stored) => (stored.kind === "numeric" ? safeOf(stored.value) : undefined);
   },
 };
+
+/** A [Safe] as stored: on where the integer is not 0. */
+function safeOf(raw: I64Text): boolean | undefined {
+  return /^-?[0-9]+$/.test(raw) ? raw !== "0" : undefined;
+}
