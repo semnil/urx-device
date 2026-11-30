@@ -67,12 +67,23 @@ export const sourceLaneRule = (writes: readonly string[], tagged = false): PortC
   ...(tagged ? { tagged } : {}),
 });
 
-/** MAIN and LINE: none, STEREO, STREAMING, MIX 1/2 and MONITOR 1/2 lanes. */
-const ANALOG = sourceLaneRule(["none", ...busLanes("stereo", "stream", "mix-1", "mix-2", "monitor-1", "monitor-2")]);
-/** USB outputs: none, STEREO, STREAMING, MIX 1/2 and every channel lane the model has. */
-const USB = sourceLaneRule(["none", ...busLanes("stereo", "stream", "mix-1", "mix-2"), ...channelLanes]);
-/** MONITOR 1/2: none, STEREO and MIX 1/2 lanes, written plain (F08-M). */
-const MONITOR = sourceLaneRule(["none", ...busLanes("stereo", "mix-1", "mix-2")]);
+/** MAIN and LINE: none, STEREO, STREAMING, MIX 1/2 and MONITOR 1/2 lanes, and every channel lane the model has — the
+ *  unit takes and holds a channel lane there over the link (URX44V and URX22, each side). */
+const ANALOG = sourceLaneRule([
+  "none",
+  ...busLanes("stereo", "stream", "mix-1", "mix-2", "monitor-1", "monitor-2"),
+  ...channelLanes,
+]);
+/** USB outputs: none, STEREO, STREAMING, MIX 1/2 and MONITOR 1/2 lanes, and every channel lane the model has — the unit
+ *  takes and holds a MONITOR lane there over the link (URX44V and URX22, each side). */
+const USB = sourceLaneRule(["none", ...busLanes("stereo", "stream", "mix-1", "mix-2", "monitor-1", "monitor-2"), ...channelLanes]);
+/** MONITOR 1/2: none, STEREO, STREAMING and MIX 1/2 lanes, the other MONITOR's lanes, and every channel lane the model
+ *  has, written plain (F08-M) — the unit takes and holds a channel, STREAMING or other-MONITOR lane there over the link
+ *  (URX44V and URX22, each side). A MONITOR's own lanes stay out: they route its output back into itself. */
+const monitorSource = (other: "monitor-1" | "monitor-2") =>
+  sourceLaneRule(["none", ...busLanes("stereo", "stream", "mix-1", "mix-2", other), ...channelLanes]);
+const MONITOR_1 = monitorSource("monitor-2");
+const MONITOR_2 = monitorSource("monitor-1");
 /** STREAMING: STEREO and MIX 1/2 lanes only, written tagged. */
 const STREAM = sourceLaneRule(busLanes("stereo", "mix-1", "mix-2"), true);
 
@@ -106,8 +117,8 @@ export const OUTPUT_SOURCE_RULES = frozen({
     known: BUS_TOKENS,
     address: {
       stream: { paramId: { left: 705, right: 706 }, y: { left: 0, right: 0 }, write: true },
-      "monitor-1": { paramId: { left: 719, right: 720 }, y: { left: 0, right: 0 }, write: true, value: MONITOR },
-      "monitor-2": { paramId: { left: 719, right: 720 }, y: { left: 1, right: 1 }, write: true, value: MONITOR },
+      "monitor-1": { paramId: { left: 719, right: 720 }, y: { left: 0, right: 0 }, write: true, value: MONITOR_1 },
+      "monitor-2": { paramId: { left: 719, right: 720 }, y: { left: 1, right: 1 }, write: true, value: MONITOR_2 },
     },
     value: STREAM,
   },

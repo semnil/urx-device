@@ -46,6 +46,11 @@ export const SCENE_RECORDER_RULES = frozen({
     tracks: 16,
     paramId: 736,
     models: RECORDER,
-    value: sourceLaneRule(["none", ...channelLanes, ...["stereo", "mix-1", "mix-2"].flatMap((bus) => [`${bus}-left`, `${bus}-right`])]),
+    // STREAM and MONITOR lanes as well: the unit takes and holds one at every track over the link (URX44V).
+    value: sourceLaneRule([
+      "none",
+      ...channelLanes,
+      ...["stereo", "mix-1", "mix-2", "stream", "monitor-1", "monitor-2"].flatMap((bus) => [`${bus}-left`, `${bus}-right`]),
+    ]),
   },
 } as const satisfies Record<string, DeviceSettingRule | TrackSettingRule>);

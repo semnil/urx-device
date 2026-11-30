@@ -63,12 +63,17 @@ describe("MONITOR and PHONES (F08-M)", () => {
     expect(plan("bus.fader", { bus: "monitor-1" }, -12.345)).toBe(-12.35);
     expect(() => plan("bus.fader", { bus: "monitor-1" }, -96.5)).toThrow(/invalid_input/);
     expect(plan("bus.source", { bus: "monitor-2", side: "left" }, "none")).toBe("none");
-    for (const value of ["stream-left", "channel-1", "monitor-1-left"]) {
+    // A MONITOR's own lanes: its output back into itself.
+    for (const value of ["monitor-1-left", "monitor-1-right"]) {
       expect(() => plan("bus.source", { bus: "monitor-1", side: "left" }, value), value).toThrow(/unsupported_operation/);
     }
+    // A channel, STREAMING or other-MONITOR lane: the unit takes and holds each at a MONITOR.
+    for (const value of ["channel-1", "stream-left", "monitor-2-right"]) {
+      expect(plan("bus.source", { bus: "monitor-1", side: "left" }, value), value).toBe(value);
+    }
     // A readable lane outside the write list.
-    const transport = new FakeTransport().script("getNumeric", read("258"));
-    expect((await readAny(new OperationContext(transport, "URX44"), "bus.source", { bus: "monitor-1", side: "left" })).value).toBe("stream-left");
+    const transport = new FakeTransport().script("getNumeric", read("336"));
+    expect((await readAny(new OperationContext(transport, "URX44"), "bus.source", { bus: "monitor-1", side: "left" })).value).toBe("monitor-1-left");
     // MONITOR has no balance, name or other bus capabilities; MONITOR fields take no side.
     for (const [id, target, code] of [
       ["bus.balance", { bus: "monitor-1" }, "unsupported_operation"],
