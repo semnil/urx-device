@@ -2035,14 +2035,16 @@ describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
         planCurrent(synthesize(model, overrides), model);
         return "planned";
       } catch (error) {
-        return operationFailureOf(error)?.progress;
+        const failure = operationFailureOf(error);
+        return { code: failure?.code, progress: failure?.progress };
       }
     };
-    // A conflict is refused at the later holder, whose selector made it (K36-8).
-    expect(refusedAt("URX22", { "135:0": 256, "135:1": 257 })).toEqual({ setting: "channel.insert-fx.type", target: { channel: 2 } });
-    expect(refusedAt("URX44", { "135:0": 256, "135:3": 259 })).toEqual({ setting: "channel.insert-fx.type", target: { channel: 4 } });
-    expect(refusedAt("URX22", { "578:0": 1793, "671:0": 1792 })).toEqual({ setting: "bus.insert-fx.type", target: { bus: "mix-1" } });
-    expect(refusedAt("URX22", { "578:0": NONE, "671:0": 1792, "671:2": 1794 })).toEqual({ setting: "bus.insert-fx.type", target: { bus: "mix-2" } });
+    // A conflict is an invalid file, refused at the later holder, whose selector made it (K36-8).
+    const conflict = (setting: string, target: object) => ({ code: "invalid_input", progress: { setting, target } });
+    expect(refusedAt("URX22", { "135:0": 256, "135:1": 257 })).toEqual(conflict("channel.insert-fx.type", { channel: 2 }));
+    expect(refusedAt("URX44", { "135:0": 256, "135:3": 259 })).toEqual(conflict("channel.insert-fx.type", { channel: 4 }));
+    expect(refusedAt("URX22", { "578:0": 1793, "671:0": 1792 })).toEqual(conflict("bus.insert-fx.type", { bus: "mix-1" }));
+    expect(refusedAt("URX22", { "578:0": NONE, "671:0": 1792, "671:2": 1794 })).toEqual(conflict("bus.insert-fx.type", { bus: "mix-2" }));
     // Compatible: the same Guitar variant, Pitch Fix and a Compander beside it; H and S on the outputs.
     expect(refusal("URX44V", { "135:0": 256, "135:1": 256, "135:2": 512, "135:3": 1793 })).toBe("planned");
     expect(refusal("URX22", { "578:0": 1793, "671:0": 1794, "671:2": NONE, "693:7": 100, "693:11": 100 })).toBe("planned");
