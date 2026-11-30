@@ -383,6 +383,20 @@ describe("CURRENT composition (K36, F18)", () => {
       }));
       for (const extra of [710, 766, 839, ...(model === "URX22" ? [736] : [])]) paramIds.add(extra);
       expect([...SCENE_EXTERNAL].sort((a, b) => a - b), model).toEqual([...paramIds].sort((a, b) => a - b));
+      // Ahead of every other reason: MONITOR's sources as the file stores them here, which their write does not take,
+      // and a file with no CUE Mode row are other omissions in the whole import and scope exclusions in the scene.
+      const cue = ((settingHandlers as unknown as Record<string, { locate: Locate }>)["cue.mode"]?.locate(model, {}) as { at: { paramId: number; x: string } }).at;
+      const plain = synthesize(model);
+      const params = new Map([...plain.current.params].filter(([id]) => id !== cue.paramId + Number(cue.x)));
+      const current = { ...plain.current, params };
+      const older: UrxfFile = { ...plain, current, chunks: [current] };
+      const monitorSources = (entries: readonly { setting: SettingId; target: object; reason?: string }[]) =>
+        entries.filter((e) => e.setting === "bus.source" && `${(e.target as { bus: string }).bus}`.startsWith("monitor-")).map((e) => e.reason);
+      const cueMode = (entries: readonly { setting: SettingId; reason?: string }[]) => entries.filter((e) => e.setting === "cue.mode").map((e) => e.reason);
+      const wholeOlder = planCurrent(older, model);
+      const sceneOlder = planCurrent(older, model, PLAN_ITEM_LIMIT, "scene");
+      expect([monitorSources(wholeOlder.omissions), cueMode(wholeOlder.omissions)], model).toEqual([Array(4).fill("not_writable"), ["absent_from_file"]]);
+      expect([monitorSources(sceneOlder.omissions), cueMode(sceneOlder.omissions)], model).toEqual([Array(4).fill("excluded_by_scope"), ["excluded_by_scope"]]);
       // A STEREO master and STREAMING's delay time are in the scene.
       expect(scene.steps.some((s) => s.setting === "bus.on" && (s.target as { bus: string }).bus === "stereo"), model).toBe(true);
       expect(scene.steps.some((s) => s.setting === "bus.delay.time"), model).toBe(true);
