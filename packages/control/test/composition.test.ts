@@ -551,6 +551,41 @@ describe("CURRENT composition (K36, F18)", () => {
     }
   });
 
+  it("omit an empty SSMCS preset in a bank the file does not select, and refuse one in use or any other bad preset", () => {
+    for (const model of models) {
+      const at = (setting: string) => {
+        const { at: address } = (settingHandlers as unknown as Record<string, { locate: Locate }>)[setting]?.locate(model, { channel: 1 }) as { at: { paramId: number; x: string; y: string } };
+        return `${address.paramId + Number(address.x)}:${address.y}`;
+      };
+      const mode = at("channel.processing-mode");
+      const preset = at("channel.ssmcs.preset");
+      const presetOf = (entries: readonly { setting: string; target: object; reason?: string }[]) =>
+        entries.filter((e) => e.setting === "channel.ssmcs.preset" && (e.target as { channel: number }).channel === 1);
+      for (const [modeRaw, stored, outcome] of [
+        [0, "", "omitted"],
+        [1, "", "refused"],
+        [0, "abc", "refused"],
+        [0, "0001", "step"],
+      ] as const) {
+        const label = `${model} mode ${modeRaw} ${JSON.stringify(stored)}`;
+        try {
+          const plan = planCurrent(synthesize(model, { [mode]: modeRaw, [preset]: stored }), model);
+          expect(outcome, label).not.toBe("refused");
+          if (outcome === "omitted") {
+            expect(presetOf(plan.steps), label).toEqual([]);
+            expect(presetOf(plan.omissions).map((o) => o.reason), label).toEqual(["inactive_bank"]);
+          } else {
+            expect(presetOf(plan.steps).length, label).toBe(1);
+            expect(presetOf(plan.omissions), label).toEqual([]);
+          }
+        } catch (error) {
+          expect(outcome, label).toBe("refused");
+          expect(operationFailureOf(error)?.progress, label).toEqual({ setting: "channel.ssmcs.preset", target: { channel: 1 } });
+        }
+      }
+    }
+  });
+
   it("omit an HPF frequency the read takes outside 40 to 120 Hz, and refuse one outside the read's range (K36-5)", () => {
     for (const model of models) {
       for (const [raw, outcome] of [
