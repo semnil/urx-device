@@ -129,7 +129,9 @@ export function k36Order<T extends { readonly setting: SettingId; readonly targe
     const ranks = KIND_RANKS.get(phase) as ReadonlyMap<string, number>;
     // The oscillator comes last in its phase, setting by setting as listed: its level before its destinations.
     if (phase === LISTENING_PHASE && item.setting.startsWith("oscillator.")) {
-      return { item, phase, entity: (ranks.size + 1) * 100_000 + place * 1_000 + position, rank: 0, order };
+      // A destination's sides go left, then right, whichever order the caller gave them in.
+      const side = (item.target as { side?: string }).side === "right" ? 1 : 0;
+      return { item, phase, entity: (ranks.size + 1) * 100_000 + place * 1_000 + position * 2 + side, rank: 0, order };
     }
     // A target of a kind none of the phase's settings names comes after the kinds they name.
     const kindRank = ranks.get(kind) ?? ranks.size;

@@ -348,6 +348,10 @@ describe("CURRENT composition (K36, F18)", () => {
       // The oscillator is phase 8's last steps.
       const phase8 = plan.steps.filter((s) => s.phase === 8);
       expect(phase8.slice(-osc.length), model).toEqual(osc);
+      // Ordered as the plan orders them whichever order they are given in, in whole or in part: a destination's left side first.
+      for (const given of [[...osc].reverse(), osc.filter((_, index) => index % 2 === 1).reverse(), osc.filter((s) => s.setting === "oscillator.assign").reverse()]) {
+        expect(k36Order(given), model).toEqual(osc.filter((step) => given.includes(step)));
+      }
       expect(plan.steps.some((s) => s.setting === "oscillator.on"), model).toBe(false);
       expect(plan.omissions.filter((o) => o.setting.startsWith("oscillator.")), model).toEqual([{ setting: "oscillator.on", target: {}, component: null, reason: "excluded_by_scope" }]);
     }
