@@ -26,6 +26,21 @@ class HeldSelection extends FakeTransport {
   }
 }
 
+/** One adapter of several over `unit`'s connection: its requests reach `unit`, and it names the connection. */
+class SharedAdapter extends FakeTransport {
+  readonly #unit: HeldSelection;
+  constructor(unit: HeldSelection, readonly connection: object | undefined) {
+    super();
+    this.#unit = unit;
+  }
+  override getNumeric(address: ParameterAddress, request: TransportRequest): Promise<unknown> {
+    return this.#unit.getNumeric(address, request);
+  }
+  override setNumeric(address: ParameterAddress, value: string, request: TransportRequest): Promise<unknown> {
+    return this.#unit.setNumeric(address, value, request);
+  }
+}
+
 const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
 const accepted = { kind: "success", value: null, evidence: { state: "accepted" } };
 const rejected = { kind: "failure", failure: { kind: "cause", code: "device_rejected", phase: "response" }, evidence: { state: "rejected", responseCode: "400" } };
@@ -163,6 +178,16 @@ describe("Recall Safe (F14-S)", () => {
       ["setNumeric", "8"],
       ["setNumeric", "16"],
     ]);
+  });
+
+  it("queue the writes of one row by the connection the adapters name, though each operation has an adapter of its own", async () => {
+    const connection = {};
+    const unit = new HeldSelection("0");
+    await Promise.all(
+      (["ch-level", "ch-on"] as const).map((item) => writeAny(new OperationContext(new SharedAdapter(unit, connection), "URX44V"), "recall-safe.item", { channel: 1, item }, "on")),
+    );
+    expect(unit.held).toBe("3");
+    expect(unit.calls.map((call) => call.method)).toEqual(["getNumeric", "setNumeric", "getNumeric", "setNumeric"]);
   });
 
   it("take a whole selection as a number or a decimal, answering a decimal with its canonical form", async () => {

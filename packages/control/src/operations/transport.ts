@@ -81,6 +81,12 @@ export interface TransportSubscription {
 export interface Transport {
   createOperation(): TransportOperation;
   /**
+   * The connection this adapter sends over, where several adapters share one: an object every adapter of the
+   * connection gives, compared by identity. Optional: without it, the adapter itself stands for its connection. The
+   * package queues the writes of one Recall Safe row per connection (F14-S).
+   */
+  readonly connection?: object;
+  /**
    * Resolves after `ms` milliseconds, with no device I/O: the bound of a wait
    * for a notification (K36-9). Optional: without it, nothing waits on time.
    */

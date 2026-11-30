@@ -58,15 +58,16 @@ function selectionOf(raw: I64Text): bigint {
   return selectionValue(raw) ?? invalidResponse();
 }
 
-/** The writes of a row's selection in progress, by connection and address: each runs after the one before it ends. */
+/** The writes of a row's selection in progress, by connection (the transport's `connection`, or the transport) and address: each runs after the one before it ends. */
 const queues = new WeakMap<object, Map<string, Promise<unknown>>>();
 
 /** `run` once every earlier write of `at` on this connection has ended, whatever its outcome. */
 function exclusive<T>(context: OperationContext, at: ParameterAddress, run: () => Promise<T>): Promise<T> {
-  let byAddress = queues.get(context.transport);
+  const connection = context.transport.connection ?? context.transport;
+  let byAddress = queues.get(connection);
   if (byAddress === undefined) {
     byAddress = new Map();
-    queues.set(context.transport, byAddress);
+    queues.set(connection, byAddress);
   }
   const key = `${at.paramId}:${at.x}:${at.y}`;
   const before = byAddress.get(key) ?? Promise.resolve();
