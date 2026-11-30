@@ -100,15 +100,15 @@ describe("clock (F11-C) and Console Lock read (F20-L)", () => {
       const result = await clock("URX44", "device.sample-rate", bad, "0", "0");
       expect(result, String(bad)).toEqual({ outcome: { code: "invalid_input" }, calls: [] });
     }
-    expect(await clock("URX44", "device.follow-usb", true, "0")).toEqual({
-      outcome: { planned: true },
-      calls: [
-        { method: "getNumeric", paramId: 836, sent: undefined },
-        { method: "setNumeric", paramId: 848, sent: "1" },
-      ],
-    });
-    expect((await clock("URX22", "device.follow-usb", false)).calls).toEqual([{ method: "setNumeric", paramId: 848, sent: "0" }]);
-    expect((await clock("URX44", "device.follow-usb", false, "3")).outcome).toEqual({ code: "precondition_failed" });
+    // Follow USB reads no recorder state: a recorder recording (3), were it read, refuses nothing.
+    for (const model of ["URX22", "URX44", "URX44V"]) {
+      for (const value of [true, false]) {
+        expect(await clock(model, "device.follow-usb", value, "3"), `${model} ${value}`).toEqual({
+          outcome: { planned: value },
+          calls: [{ method: "setNumeric", paramId: 848, sent: value ? "1" : "0" }],
+        });
+      }
+    }
   });
 
   it("dry-run the clock with its reads and no write; read the rate and lock strictly", async () => {
@@ -178,15 +178,15 @@ describe("device review fixes (PR #31)", () => {
     }
   });
 
-  it("preview Follow USB without a device on URX22, where it reads nothing first", async () => {
-    for (const value of [true, false]) {
-      expect(previewSetting("URX22", "device.follow-usb", {}, value)).toEqual({ requested: value, planned: value });
-      const none = new FakeTransport();
-      expect(await dryRunSetting(new OperationContext(none, "URX22"), "device.follow-usb", {}, value)).toEqual({ requested: value, planned: value, unverified: [] });
-      expect(none.calls).toEqual([]);
+  it("preview Follow USB without a device on every model, where it reads nothing first", async () => {
+    for (const model of ["URX22", "URX44", "URX44V"]) {
+      for (const value of [true, false]) {
+        expect(previewSetting(model, "device.follow-usb", {}, value), `${model} ${value}`).toEqual({ requested: value, planned: value });
+        const none = new FakeTransport();
+        expect(await dryRunSetting(new OperationContext(none, model), "device.follow-usb", {}, value)).toEqual({ requested: value, planned: value, unverified: [] });
+        expect(none.calls, `${model} ${value}`).toEqual([]);
+      }
     }
-    // URX44/V read the recorder first, so their preview needs the device.
-    expect(() => previewSetting("URX44", "device.follow-usb", {}, true)).toThrow(/invalid_input/);
   });
 
   it("use the affected set as it was at the call, whatever the caller changes meanwhile", async () => {

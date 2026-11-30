@@ -159,7 +159,7 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
       ["a GEQ gain with the PEQ selected", "URX44", "bus.geq.gain", gain, 3, [numeric("300")], { "590:0": "0" }, "precondition_failed"],
       ["a sample rate while Follow USB is off", "URX44", "device.sample-rate", {}, 48000, [numeric("1")], { "848:0": "0", "836:0": "0", "766:0": "48000" }, null],
       ["a sample rate while Follow USB is on", "URX44", "device.sample-rate", {}, 48000, [numeric("1")], { "848:0": "1", "836:0": "0", "766:0": "48000" }, "precondition_failed"],
-      ["a Follow USB while the recorder is not stopped", "URX44", "device.follow-usb", {}, true, [numeric("1")], { "836:0": "1" }, "precondition_failed"],
+      ["a Follow USB while the recorder records", "URX44", "device.follow-usb", {}, true, [numeric("1")], { "836:0": "3" }, null],
     ];
     for (const [label, model, id, target, value, stored, values, refused] of cases) {
       const own = new Unit(values);

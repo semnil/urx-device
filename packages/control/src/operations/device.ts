@@ -1,6 +1,6 @@
 // Device-wide settings (F11-U, F11-H, F11-C) and the Console Lock read
-// (F20-L). Built from the catalog rules; the clock writes read Follow USB and
-// the recorder state first.
+// (F20-L). Built from the catalog rules; a sample-rate write reads Follow USB
+// and the recorder state first.
 
 import { DEVICE_RULES } from "../catalog/device.js";
 import type { DateFormat, DeviceLanguage, HdmiInputChannels, TimeFormat, UsbSuppression } from "../catalog/settings.js";
