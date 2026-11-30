@@ -80,6 +80,11 @@ export interface TransportSubscription {
  */
 export interface Transport {
   createOperation(): TransportOperation;
+  /**
+   * Resolves after `ms` milliseconds, with no device I/O: the bound of a wait
+   * for a notification (K36-9). Optional: without it, nothing waits on time.
+   */
+  delay?(ms: number): Promise<void>;
   /** A ticket never issued before on this connection (K37). */
   newRequestTicket(): RequestTicket;
   getNumeric(address: ParameterAddress, request: TransportRequest): Promise<unknown>;

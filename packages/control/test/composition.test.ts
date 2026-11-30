@@ -2099,6 +2099,93 @@ describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
     }
   });
 
+  it("wait before a step that reads a prerequisite for the import's own write of it to be announced, at most 300 ms from its send, by the transport's delay (K36-9)", async () => {
+    const model: Model = "URX44";
+    // STEREO on Flex12GEQ: its EQ Type write, then the GEQ steps, which read the EQ Type (and Link and Limit) first.
+    const plan = planCurrent(synthesize(model, { "497:0": 2 }), model);
+    const stereo = { ...plan, steps: plan.steps.filter((s) => s.phase === 5 && (s.target as { bus: string }).bus === "stereo"), omissions: [] };
+    expect(stereo.steps[0]?.setting, model).toBe("bus.eq.type");
+    // FX 1 on REV-X Hall: its type, then Room Size, which its Reverb Time reads.
+    const fx = { ...plan, steps: plan.steps.filter((s) => s.phase === 7 && (s.target as { bus: string }).bus === "fx-1"), omissions: [] };
+    const headCount = (steps: readonly { setting: string; target: object }[]) =>
+      steps.filter((s) => ["bus.eq.type", "bus.geq.link", "bus.geq.limit", "bus.fx.type"].includes(s.setting) || (s.target as { parameter?: string }).parameter === "room-size").length;
+    type Announce = "sent" | "other" | "none";
+    class Unit extends FakeTransport {
+      readonly events: string[] = [];
+      readonly delays: number[] = [];
+      constructor(readonly announce: Announce) {
+        super();
+      }
+      /**
+       * A bound that ends a few milliseconds later, its end recorded; where the unit announces the value sent, one that
+       * never ends, so the import ends only if each announcement ends its wait.
+       */
+      delay(ms: number): Promise<void> {
+        this.delays.push(ms);
+        this.events.push("bound starts");
+        if (this.announce === "sent") return new Promise(() => {});
+        return new Promise((resolve) => setTimeout(() => (this.events.push("bound ends"), resolve()), 5));
+      }
+      override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
+        this.events.push(`get ${address.paramId}`);
+        this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
+        const value = ({ 895: "0", 766: "48000", 497: "2" } as Record<number, string>)[address.paramId] ?? "0";
+        return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
+      }
+      override setNumeric(address: { paramId: number; x: string; y: string }, value: string, request: Parameters<FakeTransport["setNumeric"]>[2]): Promise<unknown> {
+        this.events.push(`set ${address.paramId}`);
+        this.calls.push({ method: "setNumeric", address: address as never, value: value as never, ticket: request.requestTicket });
+        // The unit announces before it answers: the value sent, or another one (the value it replaced, say).
+        if (this.announce !== "none") this.notify({ kind: "numeric", address: address as never, value: this.announce === "sent" ? value : `${Number(value) + 1}` } as never);
+        return Promise.resolve({ kind: "success", value: null, evidence: { state: "accepted" } });
+      }
+    }
+    const run = async (unit: FakeTransport, part: typeof stereo) => {
+      const context = new OperationContext(unit, model);
+      const guard = await ConsoleLockGuard.open(context);
+      const result = await applyCurrent(context, part, { guard });
+      await guard.release();
+      return result;
+    };
+    for (const [label, part] of [["geq", stereo], ["fx", fx]] as const) {
+      // Every head's write starts a 300 ms bound at its send, after any read it makes first.
+      for (const announce of ["sent", "other", "none"] as const) {
+        const unit = new Unit(announce);
+        expect((await run(unit, part)).error, `${label} ${announce}`).toBeNull();
+        expect(unit.delays, `${label} ${announce}`).toEqual(Array(headCount(part.steps)).fill(300));
+        for (const [index, event] of unit.events.entries()) {
+          if (event === "bound starts") expect(unit.events[index + 1]?.startsWith("set "), `${label} ${announce} ${index}`).toBe(true);
+        }
+        // Not announced with the value sent: the first read after the first head's send follows its bound's end.
+        if (announce !== "sent") {
+          const firstHead = unit.events.indexOf("bound starts");
+          const firstRead = unit.events.findIndex((event, index) => event.startsWith("get ") && index > firstHead);
+          expect(unit.events.slice(firstHead, firstRead), `${label} ${announce}`).toContain("bound ends");
+        }
+      }
+    }
+    // The subscription takes the heads' addresses beside the rate.
+    const importSubscription = (unit: FakeTransport) => unit.subscriptions.find((s) => s.addresses.some((a) => a.paramId === 766))?.addresses.map((a) => a.paramId);
+    const subscribed = new Unit("sent");
+    await run(subscribed, stereo);
+    expect(importSubscription(subscribed)).toContain(497);
+    // No delay on the transport: no wait, and the subscription is the rate's alone.
+    class Plain extends FakeTransport {
+      override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
+        this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
+        const value = ({ 895: "0", 766: "48000", 497: "2" } as Record<number, string>)[address.paramId] ?? "0";
+        return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
+      }
+      override setNumeric(address: { paramId: number; x: string; y: string }, value: string, request: Parameters<FakeTransport["setNumeric"]>[2]): Promise<unknown> {
+        this.calls.push({ method: "setNumeric", address: address as never, value: value as never, ticket: request.requestTicket });
+        return Promise.resolve({ kind: "success", value: null, evidence: { state: "accepted" } });
+      }
+    }
+    const plain = new Plain();
+    expect((await run(plain, stereo)).error).toBeNull();
+    expect(importSubscription(plain)).toEqual([766]);
+  });
+
   it("write a MIX name or color as its two instance steps, each alone, keeping the first when the second fails (O11)", async () => {
     for (const model of models) {
       const plan = planCurrent(synthesize(model), model);

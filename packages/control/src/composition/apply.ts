@@ -5,7 +5,11 @@
 // write; then each step's own operation runs in order. A received rate
 // notification that differs from the file's rate stops the unsent steps,
 // and a later return to the file's rate does not resume them; no further
-// rate read is made for this import-wide condition. The first failure stops the unsent steps; accepted
+// rate read is made for this import-wide condition. A step whose write reads a
+// prerequisite first (the GEQ bank, FX-return and Insert-FX parameters) waits
+// for the notification of each prerequisite value the import sent before it,
+// for at most 300 ms from that send, timed by the transport's delay (K36-9);
+// with no delay, it does not wait. The first failure stops the unsent steps; accepted
 // steps are kept, and nothing is rolled back, retried or read back. A
 // dry-run performs the same prerequisite reads and sends no setting write.
 
@@ -16,7 +20,8 @@ import type { ParameterAddress, TransportNotification, TransportOperation, Trans
 import { OperationFailureError, operationFailureOf } from "../operations/failure.js";
 import { cleanupFailureOf } from "../operations/lifecycle.js";
 import { DEVICE_RULES } from "../catalog/device.js";
-import { dryRunSettingAfter, readSetting, writeSettingComponent, type WriteArgs } from "../operations/registry.js";
+import { dryRunSettingAfter, readSetting, writeAddressesOf, writeSettingComponent, type WriteArgs } from "../operations/registry.js";
+import type { SettingId } from "../catalog/settings.js";
 import { codecOf } from "../operations/rules.js";
 import type { UnverifiedCondition, WriteOutcome } from "../operations/results.js";
 import { PendingEffects } from "./effects.js";
@@ -237,6 +242,112 @@ class ImportRecord {
 }
 
 const sameAddress = (a: ParameterAddress, b: ParameterAddress) => a.paramId === b.paramId && a.x === b.x && a.y === b.y;
+const addressKey = (a: ParameterAddress) => `${a.paramId}:${a.x}:${a.y}`;
+
+/**
+ * The writes whose value a later step's prerequisite read reads (K36-9): a
+ * GEQ's EQ Type, Limit and Link, an FX return's type and REV-X Room Size, an
+ * Insert-FX selector and a stereo link, which copies its partner's.
+ */
+const HEADS: ReadonlySet<SettingId> = new Set<SettingId>([
+  "bus.eq.type",
+  "bus.geq.limit",
+  "bus.geq.link",
+  "bus.fx.type",
+  "channel.insert-fx.type",
+  "bus.insert-fx.type",
+  "channel.stereo-link",
+]);
+
+/** The steps whose write first reads a prerequisite (F07-G, F06-F, F06-P): the GEQ bank, FX-return and Insert-FX parameters. */
+const DEPENDENTS: ReadonlySet<SettingId> = new Set<SettingId>([
+  "bus.geq.on",
+  "bus.geq.link",
+  "bus.geq.limit",
+  "bus.geq.gain",
+  "bus.fx.parameter",
+  "channel.insert-fx.parameter",
+  "bus.insert-fx.parameter",
+]);
+
+/** Whether `step` writes a value a later step's prerequisite read reads: a head, or a REV-X Room Size. */
+function isHead(step: PlannedStep): boolean {
+  return HEADS.has(step.setting) || (step.setting === "bus.fx.parameter" && (step.target as { parameter?: string }).parameter === "room-size");
+}
+
+/**
+ * How long a dependent step waits, from a head's send, for the head's own
+ * notification: a read straight after a write answers the value it replaced
+ * until the write is announced, and 300 ms is longer than that window lasts
+ * (urx-router's measured settle bound).
+ */
+export const ANNOUNCEMENT_WAIT_MS = 300;
+
+/**
+ * The heads the import sent and has not yet seen announced (K36-9). While a
+ * head's step runs (`expect`), each write it sends to one of its addresses
+ * is noted at the send boundary, with the value sent, and its bound starts
+ * there: the transport's delay of ANNOUNCEMENT_WAIT_MS. A dependent step's
+ * `settle` waits for each one until a numeric notification of its address
+ * with the value sent, or its bound, and then forgets them: announced or
+ * past the bound, a read then answers what the unit took. The reads a head's
+ * own write makes first, and a notification before its send or of another
+ * value, do not end a wait.
+ */
+class Announcements implements WriteGuard {
+  readonly stop = undefined;
+  readonly #pending = new Map<string, { readonly value: string; heard: boolean; wake: () => void; readonly heardNow: Promise<void>; readonly bound: Promise<void> }>();
+  readonly #delay: (ms: number) => Promise<void>;
+  #expected = new Set<string>();
+
+  constructor(delay: (ms: number) => Promise<void>) {
+    this.#delay = delay;
+  }
+
+  /** The heads' write addresses, for the import's subscription. */
+  static addresses(plan: CurrentPlan): ParameterAddress[] {
+    const seen = new Map<string, ParameterAddress>();
+    for (const step of plan.steps) {
+      if (!isHead(step)) continue;
+      for (const at of writeAddressesOf(plan.model, step.setting, step.target)) seen.set(addressKey(at), at);
+    }
+    return [...seen.values()];
+  }
+
+  /** The addresses the running head's write sends to; none once it is done. */
+  expect(addresses: readonly ParameterAddress[]): void {
+    this.#expected = new Set(addresses.map(addressKey));
+  }
+
+  /** A head's write at its send: its bound starts now, and a later notification of this value announces it. */
+  sending(address: ParameterAddress, value: string): void {
+    const key = addressKey(address);
+    if (!this.#expected.has(key)) return;
+    let wake = () => {};
+    const heardNow = new Promise<void>((resolve) => {
+      wake = resolve;
+    });
+    this.#pending.set(key, { value, heard: false, wake, heardNow, bound: this.#delay(ANNOUNCEMENT_WAIT_MS) });
+  }
+
+  /** A numeric notification of a pending head's address with the value it sent announces it. */
+  deliver(notification: TransportNotification): void {
+    if (notification.kind !== "numeric") return;
+    const entry = this.#pending.get(addressKey(notification.address));
+    if (entry !== undefined && !entry.heard && notification.value === entry.value) {
+      entry.heard = true;
+      entry.wake();
+    }
+  }
+
+  /** Waits for every pending head's announcement or its bound, then forgets them. */
+  async settle(): Promise<void> {
+    for (const entry of this.#pending.values()) {
+      if (!entry.heard) await Promise.race([entry.heardNow, entry.bound]);
+    }
+    this.#pending.clear();
+  }
+}
 
 /** The device sample rate's codec, shared with its read (F11-C). */
 const RATE_CODEC = codecOf(DEVICE_RULES["device.sample-rate"].value);
@@ -256,7 +367,14 @@ interface RateObservation {
  * cause of its own. The observation's release is always returned, and
  * reports its own failure instead of replacing an earlier one.
  */
-async function watchRate(context: OperationContext, fileRate: number, record: ImportRecord, unverified: boolean): Promise<RateObservation> {
+async function watchRate(
+  context: OperationContext,
+  fileRate: number,
+  record: ImportRecord,
+  unverified: boolean,
+  heads: readonly ParameterAddress[] = [],
+  announcements?: Announcements,
+): Promise<RateObservation> {
   const watch = new RateWatch(context, fileRate, record);
   // An exception that carries no failure is an internal error.
   const failed = (error: unknown): true => {
@@ -291,7 +409,11 @@ async function watchRate(context: OperationContext, fileRate: number, record: Im
     return cleanup;
   };
   try {
-    subscription = context.transport.prepareSubscription([RATE_ADDRESS], operation, (notification) => watch.deliver(notification));
+    // The rate, and the heads' addresses whose announcements dependent steps wait for (K36-9).
+    subscription = context.transport.prepareSubscription([RATE_ADDRESS, ...heads], operation, (notification) => {
+      watch.deliver(notification);
+      announcements?.deliver(notification);
+    });
     await subscription.activate();
     context.guardWrites(watch);
     const device = await readSetting(context, "device.sample-rate", {});
@@ -351,14 +473,19 @@ async function run(context: OperationContext, plan: CurrentPlan, results: StepRe
   const record = new ImportRecord(context);
   const progress = { reached: 0 };
   const fileRate = dryRun ? [...pending.affectingFileRate()] : [];
-  const rate = await watchRate(context, plan.fileRate, record, fileRate.length > 0);
+  // A dry run sends nothing, and a transport with no delay times nothing: either waits for nothing and subscribes to
+  // the rate alone.
+  const delay = context.transport.delay?.bind(context.transport);
+  const announcements = dryRun || delay === undefined ? undefined : new Announcements(delay);
+  if (announcements !== undefined) context.guardWrites(announcements);
+  const rate = await watchRate(context, plan.fileRate, record, fileRate.length > 0, announcements === undefined ? [] : Announcements.addresses(plan), announcements);
   let cleanup: string | null;
   try {
     if (!rate.ended) {
       // The rate is one check for the whole import; its first step carries the condition.
       const first = results[0];
       if (first !== undefined && fileRate.length > 0) results[0] = { ...first, unverified: fileRate };
-      await runSteps(context, plan, results, record, dryRun, pending, progress);
+      await runSteps(context, plan, results, record, dryRun, pending, progress, announcements);
     }
   } finally {
     cleanup = await rate.release();
@@ -376,6 +503,7 @@ async function runSteps(
   dryRun: boolean,
   pending: PendingEffects,
   progress: { reached: number },
+  announcements?: Announcements,
 ): Promise<void> {
   // O13: in a dry run nothing is sent, so every earlier step stays a pending change to what later steps check.
   const failWith = (index: number, error: unknown, outcome: WriteOutcome): void => {
@@ -403,8 +531,12 @@ async function runSteps(
         results[index] = { ...step, planned: planned.planned, outcome: "not_sent", error: null, unverified: [...before, ...planned.unverified] };
         pending.add(step);
       } else {
+        // A step that reads a prerequisite first waits for the heads sent before it to be announced (K36-9).
+        if (DEPENDENTS.has(step.setting)) await announcements?.settle();
+        // A head's write is noted at its send boundary, after any read it makes first.
+        announcements?.expect(isHead(step) ? writeAddressesOf(plan.model, step.setting, step.target) : []);
         // A required instance's step writes that instance alone (O11); others the whole write.
-        const written = await writeSettingComponent(context, step.component, ...args);
+        const written = await writeSettingComponent(context, step.component, ...args).finally(() => announcements?.expect([]));
         results[index] = { ...step, planned: written.planned, outcome: "accepted", error: null, unverified: [] };
       }
     } catch (error) {
