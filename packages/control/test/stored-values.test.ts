@@ -212,6 +212,7 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
       if (after === 0) context.cancel("interrupted");
       const failure = await failed(readStoredValues(context, "knob.assignment", { bank: 1, knob: "a" }));
       expect(failure?.code).toBe("interrupted");
+      expect(failure?.cancelled).toBe(true);
       expect(failure?.progress).toEqual({ failedComponent: null });
       expect(unit.calls.length).toBe(after);
     }
@@ -336,7 +337,8 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
           return answered;
         };
         if (after === 0) context.cancel("interrupted");
-        expect(await codeOf(readStoredValues(context, id, target)), `${label} after ${after}`).toBe("interrupted");
+        const failure = await failed(readStoredValues(context, id, target));
+        expect({ code: failure?.code, cancelled: failure?.cancelled }, `${label} after ${after}`).toEqual({ code: "interrupted", cancelled: true });
         expect(unit.calls.length, `${label} after ${after}`).toBe(after);
       }
       // Unstopped, the read makes exactly those requests.
@@ -344,12 +346,37 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
       await readStoredValues(new OperationContext(unit, model), id, target);
       expect(unit.calls.length, label).toBe(requests);
     }
-    // A write back's prerequisite read is not made either once stopped.
-    const unit = new Unit(selected("fx-2", "mono-delay"));
-    const context = new OperationContext(unit, "URX44V");
-    context.cancel("interrupted");
-    expect(await codeOf(writeStoredValues(context, "bus.fx.parameter", { bus: "fx-2", effect: "mono-delay", parameter: "hpf" }, [numeric("3")]))).toBe("interrupted");
-    expect(unit.calls).toEqual([]);
+    // A write back's prerequisite read is not made either once stopped, a guard's latched stop included: each a cancellation.
+    const delay = { bus: "fx-2", effect: "mono-delay", parameter: "hpf" };
+    for (const stop of [(context: OperationContext) => context.cancel("interrupted"), (context: OperationContext) => context.latch("precondition_failed")]) {
+      const unit = new Unit(selected("fx-2", "mono-delay"));
+      const context = new OperationContext(unit, "URX44V");
+      stop(context);
+      const failure = await failed(writeStoredValues(context, "bus.fx.parameter", delay, [numeric("3")]));
+      expect(failure?.cancelled).toBe(true);
+      expect(unit.calls).toEqual([]);
+    }
+    // A refusal of the setting's own is no cancellation: another effect selected, or the unit's own rejection.
+    const other = await failed(writeStoredValues(new OperationContext(new Unit(selected("fx-2", "rev-r3-hall")), "URX44V"), "bus.fx.parameter", delay, [numeric("3")]));
+    expect({ code: other?.code, cancelled: other?.cancelled }).toEqual({ code: "precondition_failed", cancelled: undefined });
+    const refused = new FakeTransport().script("getNumeric", rejected);
+    const own = await failed(readStoredValues(new OperationContext(refused, "URX44V"), "panel.stereo-selection", {}));
+    expect({ code: own?.code, cancelled: own?.cancelled }).toEqual({ code: "device_rejected", cancelled: undefined });
+  });
+
+  it("fix the address and the values of a device setting's write back at the call, before its prerequisite reads", async () => {
+    for (const model of MODELS) {
+      for (const id of ["device.sample-rate", "device.follow-usb"] as const) {
+        const unit = new Unit({ "848:0": "0", "836:0": "0" });
+        const target: Record<string, unknown> = {};
+        const pending = writeStoredValues(new OperationContext(unit, model), id, target, [numeric("1")]);
+        // The caller takes the object for another setting while the write back reads its prerequisites.
+        target["channel"] = 1;
+        expect(await codeOf(pending), `${model} ${id}`).toBeNull();
+        const [leaf] = writeAddressesOf(model, id, {});
+        expect(sets(unit), `${model} ${id}`).toEqual([`setNumeric ${leaf?.paramId}:${leaf?.x}:${leaf?.y} 1`]);
+      }
+    }
   });
 
   it("keep the steps accepted before a failed one, leave the rest unsent, and send nothing once a guard stops the write", async () => {

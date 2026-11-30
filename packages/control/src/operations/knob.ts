@@ -45,14 +45,16 @@ function planOf(requested: unknown) {
 
 /**
  * Runs `step` for each component in order. Stopped before or between
- * component requests, no component is to blame; a failed request fails the
+ * component requests, no component is to blame and the failure is the
+ * operation's cancellation; a failed request fails the
  * whole read with its own cause and names that component (O12), no value
  * read before it exposed.
  */
 async function eachComponent(context: OperationContext, step: (component: (typeof rule.components)[number]) => Promise<void>): Promise<void> {
   for (const component of rule.components) {
     if (context.stopping !== undefined) {
-      throw new OperationFailureError<CompositeReadProgress>({ code: context.stopping, phase: "preparation", progress: { failedComponent: null } });
+      // The operation's cancellation, as a request the transport cancelled reports it.
+      throw new OperationFailureError<CompositeReadProgress>({ code: context.stopping, phase: "preparation", progress: { failedComponent: null }, cancelled: true });
     }
     try {
       await step(component);

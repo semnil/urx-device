@@ -72,10 +72,14 @@ function decoded<V>(value: V | undefined, observedAt: string): Reading<V> {
   return { value, observedAt };
 }
 
-/** Refuses a request once the operation has stopped, with its first stopping cause: nothing more is handed over. */
+/**
+ * Refuses a request once the operation has stopped: nothing more is handed
+ * over, and the failure is the operation's cancellation, with its first
+ * stopping cause, as a request the transport cancelled reports it.
+ */
 function unlessStopped(context: OperationContext): void {
   if (context.stopping !== undefined) {
-    throw new OperationFailureError({ code: context.stopping, phase: "preparation", progress: null });
+    throw new OperationFailureError({ code: context.stopping, phase: "preparation", progress: null, cancelled: true });
   }
 }
 

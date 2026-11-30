@@ -1447,9 +1447,11 @@ export function deviceRuleSetting<V, I = V>(rule: DeviceSettingRule) {
     },
     /** `stored`, checked and copied before any request, written back as given after the write's own prerequisite reads: no plan. */
     async writeStored(context: OperationContext, target: unknown, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
-      const values = checkedStored(base.storedAddresses(context.model, target), stored);
+      // The address and the values are fixed at the call, before the prerequisite reads, as a write fixes its plan.
+      const [own] = base.storedAddresses(context.model, target) as [StoredAddress];
+      const values = checkedStored([own], stored);
       await prepare(context);
-      return base.writeStored(context, target, values);
+      return writeStoredAt(context, own.at, values);
     },
   };
 }
