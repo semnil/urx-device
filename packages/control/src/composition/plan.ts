@@ -208,7 +208,7 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
           continue;
         }
         // An empty SSMCS preset in a bank the file does not select, as a channel never set to SSMCS holds it, is that
-        // bank's omission, not a refused file (the operator's answer of 2026-11-30); an empty one in use is refused.
+        // bank's omission, not a refused file; an empty one in use is refused.
         if (setting === "channel.ssmcs.preset" && emptyPreset(target) && value("channel.processing-mode", target) !== "ssmcs") {
           omit(setting, target, "inactive_bank");
           continue;
