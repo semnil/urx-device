@@ -1,10 +1,10 @@
 // The values stored at the addresses a write sends to, read and written back
 // as the unit returns them (readStoredValues, writeStoredValues): the same
-// addresses as writeAddressesOf, each with the kind of value it stores; one
-// request per address, nothing decoded or planned and no prerequisite read;
-// every value checked before any is sent, a name's numeric preset index
-// refused as the unit refuses it, and the accepted steps kept when a later
-// one fails.
+// addresses as writeAddressesOf, each with the kind of value its read takes;
+// the setting's own read or write prerequisites first, refusing as they do,
+// then one request per address, nothing decoded or planned; every value
+// checked before any request, a name's numeric preset index refused as the
+// unit refuses it, and the accepted steps kept when a later one fails.
 
 import { describe, expect, it } from "vitest";
 import { FX_RETURN_RULES } from "../src/catalog/fx-return.js";
@@ -17,7 +17,7 @@ import { targetsOf } from "../src/composition/targets.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import * as operations from "../src/operations/index.js";
-import { readStoredValues, settingHandlers, writeAddressesOf, writeStoredValues } from "../src/operations/registry.js";
+import { readSetting, readStoredValues, settingHandlers, writeAddressesOf, writeSetting, writeStoredValues, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
 import type { StoredAddress, StoredValue } from "../src/operations/rules.js";
 import { FakeTransport } from "./fake-transport.js";
 
@@ -28,6 +28,8 @@ const at = (paramId: number, y: number) => ({ paramId, x: "0", y: `${y}` });
 const numeric = (value: string): StoredValue => ({ kind: "numeric", value });
 const text = (value: string): StoredValue => ({ kind: "text", value });
 const NAMES: readonly SettingId[] = ["channel.name", "bus.name"];
+const FX: FxParameterRule = FX_RETURN_RULES["bus.fx.parameter"];
+const NONE = "4294967295";
 const refusal = (run: () => unknown) => {
   try {
     run();
@@ -39,8 +41,28 @@ const refusal = (run: () => unknown) => {
 async function failed(promise: Promise<unknown>) {
   return operationFailureOf(await promise.then(() => undefined, (error: unknown) => error));
 }
+const codeOf = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => operationFailureOf(error)?.code ?? "thrown");
 const storedAddresses = (model: string, id: SettingId, target: unknown): readonly StoredAddress[] =>
   (settingHandlers[id] as unknown as { storedAddresses: (model: string, target: unknown) => readonly StoredAddress[] }).storedAddresses(model, target);
+
+/** A unit answering each numeric read from `values` by "paramId:y" (the Insert-FX selectors none, the rest 0) and accepting every write. */
+class Unit extends FakeTransport {
+  constructor(readonly values: Readonly<Record<string, string>> = {}) {
+    super();
+    this.timers = false;
+  }
+  override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
+    this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
+    return Promise.resolve(read(this.values[`${address.paramId}:${address.y}`] ?? ([135, 578, 671].includes(address.paramId) ? NONE : "0")));
+  }
+  override setNumeric(address: { paramId: number; x: string; y: string }, value: string, request: Parameters<FakeTransport["setNumeric"]>[2]): Promise<unknown> {
+    this.calls.push({ method: "setNumeric", address: address as never, value, ticket: request.requestTicket });
+    return Promise.resolve(accepted);
+  }
+}
+const trace = (unit: FakeTransport) => unit.calls.map(({ method, address, value }) => `${method} ${address.paramId}:${address.x}:${address.y}${value === undefined ? "" : ` ${value}`}`);
+const reads = (unit: FakeTransport) => trace(unit).filter((call) => call.startsWith("get"));
+const sets = (unit: FakeTransport) => trace(unit).filter((call) => call.startsWith("set"));
 
 /** Every writable setting's targets on `model`: its enumerated ones, and each FX-return and Insert-FX parameter of each effect. */
 function* writableTargets(model: string): Generator<[SettingId, object]> {
@@ -48,9 +70,8 @@ function* writableTargets(model: string): Generator<[SettingId, object]> {
     if (!definition.writable) continue;
     for (const target of targetsOf(definition.rule, model as never)) yield [id, target];
   }
-  const fx: FxParameterRule = FX_RETURN_RULES["bus.fx.parameter"];
-  for (const [bus, address] of Object.entries(fx.buses)) {
-    for (const [effect, rule] of Object.entries(fx.effects)) {
+  for (const [bus, address] of Object.entries(FX.buses)) {
+    for (const [effect, rule] of Object.entries(FX.effects)) {
       if (address === undefined || rule?.selector[bus] === undefined) continue;
       for (const parameter of Object.keys(rule.parameters)) yield ["bus.fx.parameter", { bus, effect, parameter }];
     }
@@ -66,13 +87,19 @@ function* writableTargets(model: string): Generator<[SettingId, object]> {
   }
 }
 
+/** The FX-return selector of `effect` at `bus`, by its "paramId:y". */
+function selected(bus: string, effect: string): Record<string, string> {
+  const selector = (FX.buses[bus] as { selector: number }).selector;
+  return { [`${selector}:0`]: (FX.effects[effect] as { selector: Record<string, string> }).selector[bus] as string };
+}
+
 describe("the values stored where a write sends (readStoredValues, writeStoredValues)", () => {
   it("are public from ./operations", () => {
     expect(operations.readStoredValues).toBe(readStoredValues);
     expect(operations.writeStoredValues).toBe(writeStoredValues);
   });
 
-  it("are stored at the addresses a write sends to, in its order and after its checks, a name as a name, a knob component as a string and every other as a number", () => {
+  it("are stored at the addresses a write sends to, in its order and after its checks, each of the kind its read takes", () => {
     let named = 0;
     for (const model of MODELS) {
       for (const [id, target] of writableTargets(model)) {
@@ -82,7 +109,7 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
         if (refused !== null) continue;
         const stored = storedAddresses(model, id, target);
         expect(stored.map(({ at: address }) => address), label).toEqual(writeAddressesOf(model, id, target));
-        // The kind its read takes: a name, a string (a knob component, a text-index such as an SSMCS preset), or a number.
+        // A name, a string (a knob component, a text-index such as an SSMCS preset), or a number.
         const locate = (settingHandlers[id] as { locate?: (model: string, target: unknown) => { text: boolean } }).locate;
         const kind = NAMES.includes(id) ? "name" : id === "knob.assignment" || locate?.(model, target).text === true ? "text" : "numeric";
         expect(new Set(stored.map((each) => each.kind)), label).toEqual(new Set([kind]));
@@ -92,15 +119,11 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
     expect(named).toBeGreaterThan(2000);
   });
 
-  it("read each address once as the unit returns it, undecoded, with no prerequisite read", async () => {
+  it("read each address as the unit returns it, undecoded", async () => {
     // A selection the write cannot give back reads as its number.
     const panel = new FakeTransport().script("getNumeric", read("0"));
     expect(await readStoredValues(new OperationContext(panel, "URX44V"), "panel.stereo-selection", {})).toEqual([numeric("0")]);
     expect(panel.calls.map(({ method, address }) => ({ method, address }))).toEqual([{ method: "getNumeric", address: at(762, 0) }]);
-    // An FX-return parameter: its slot only, without the selector read its own read and write make first; raw 3 reads as THRU.
-    const delay = new FakeTransport().script("getNumeric", read("3"));
-    expect(await readStoredValues(new OperationContext(delay, "URX44V"), "bus.fx.parameter", { bus: "fx-2", effect: "mono-delay", parameter: "hpf" })).toEqual([numeric("3")]);
-    expect(delay.calls.map(({ address }) => address)).toEqual(writeAddressesOf("URX44V", "bus.fx.parameter", { bus: "fx-2", effect: "mono-delay", parameter: "hpf" }));
     // A name: its text, or its numeric preset index as a number.
     const names = new FakeTransport().script("getName", read({ kind: "text", value: " 5/ 6" }), read({ kind: "integer", value: "9223372036854775807" }));
     expect(await readStoredValues(new OperationContext(names, "URX44"), "channel.name", { channel: 5 })).toEqual([text(" 5/ 6")]);
@@ -112,22 +135,90 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
     expect(values).toEqual([text("No Assign"), text("Screen"), text("")]);
     expect(Object.isFrozen(values) && values.every((value) => Object.isFrozen(value))).toBe(true);
     expect(knob.calls.map(({ address }) => address)).toEqual(writeAddressesOf("URX44", "knob.assignment", { bank: 1, knob: "c" }));
+    // A delay HPF raw read as THRU is kept as stored, after the selector check its read makes.
+    const delay = new Unit({ ...selected("fx-2", "mono-delay"), "685:9": "3" });
+    expect(await readStoredValues(new OperationContext(delay, "URX44V"), "bus.fx.parameter", { bus: "fx-2", effect: "mono-delay", parameter: "hpf" })).toEqual([numeric("3")]);
   });
 
-  it("fail a read with its own cause, read nothing after it, and read nothing once stopped", async () => {
-    const partial = new FakeTransport().script("getText", read("No Assign"), rejected);
-    expect((await failed(readStoredValues(new OperationContext(partial, "URX44"), "knob.assignment", { bank: 1, knob: "a" })))?.code).toBe("device_rejected");
-    expect(partial.calls.length).toBe(2);
-    const stopped = new FakeTransport();
-    const context = new OperationContext(stopped, "URX44");
-    context.cancel("interrupted");
-    expect((await failed(readStoredValues(context, "channel.fader", { channel: 1 })))?.code).toBe("interrupted");
-    expect(stopped.calls).toEqual([]);
+  it("make the requests the setting's own read and write make before their leaf, and refuse where they refuse, with no write", async () => {
+    const delay = { bus: "fx-2", effect: "mono-delay", parameter: "hpf" };
+    const time = { bus: "fx-1", effect: "rev-x-hall", parameter: "reverb-time" };
+    const compander = { channel: 1, effect: "compander-s", parameter: "attack" };
+    const geqOn = { bus: "mix-1", side: "left" };
+    const gain = { bus: "mix-1", side: "left", band: "1000" };
+    const cases: [string, string, SettingId, object, unknown, readonly StoredValue[], Record<string, string>, string | null][] = [
+      ["an FX-return parameter of the effect selected", "URX44V", "bus.fx.parameter", delay, "thru", [numeric("3")], selected("fx-2", "mono-delay"), null],
+      ["an FX-return parameter of another effect", "URX44V", "bus.fx.parameter", delay, "thru", [numeric("3")], selected("fx-2", "rev-r3-hall"), "precondition_failed"],
+      ["a REV-X time, its Room Size read first", "URX44", "bus.fx.parameter", time, 2.51, [numeric("22")], selected("fx-1", "rev-x-hall"), null],
+      ["an Insert-FX parameter of the effect held", "URX44", "channel.insert-fx.parameter", compander, 1, [numeric("1")], { "135:0": "1794" }, null],
+      ["an Insert-FX parameter of an effect not held", "URX44", "channel.insert-fx.parameter", compander, 1, [numeric("1")], {}, "precondition_failed"],
+      ["a GEQ switch with the GEQ selected", "URX44", "bus.geq.on", geqOn, true, [numeric("1")], { "590:0": "2" }, null],
+      ["a GEQ switch with the PEQ selected", "URX44", "bus.geq.on", geqOn, true, [numeric("1")], { "590:0": "0" }, "precondition_failed"],
+      ["a GEQ gain within the Limit", "URX44", "bus.geq.gain", gain, 3, [numeric("300")], { "590:0": "2", "894:0": "0" }, null],
+      ["a GEQ gain with the PEQ selected", "URX44", "bus.geq.gain", gain, 3, [numeric("300")], { "590:0": "0" }, "precondition_failed"],
+      ["a sample rate while Follow USB is off", "URX44", "device.sample-rate", {}, 48000, [numeric("1")], { "848:0": "0", "836:0": "0", "766:0": "48000" }, null],
+      ["a sample rate while Follow USB is on", "URX44", "device.sample-rate", {}, 48000, [numeric("1")], { "848:0": "1", "836:0": "0", "766:0": "48000" }, "precondition_failed"],
+      ["a Follow USB while the recorder is not stopped", "URX44", "device.follow-usb", {}, true, [numeric("1")], { "836:0": "1" }, "precondition_failed"],
+    ];
+    for (const [label, model, id, target, value, stored, values, refused] of cases) {
+      const own = new Unit(values);
+      const raw = new Unit(values);
+      expect(await codeOf(readStoredValues(new OperationContext(raw, model), id, target)), label).toBe(await codeOf(readSetting(new OperationContext(own, model), ...([id, target] as unknown as ReadArgs))));
+      expect(trace(raw), label).toEqual(trace(own));
+      const ownWrite = new Unit(values);
+      const rawWrite = new Unit(values);
+      expect(await codeOf(writeSetting(new OperationContext(ownWrite, model), ...([id, target, value] as unknown as WriteArgs))), label).toBe(refused);
+      expect(await codeOf(writeStoredValues(new OperationContext(rawWrite, model), id, target, stored)), label).toBe(refused);
+      expect(reads(rawWrite), label).toEqual(reads(ownWrite));
+      const [leaf] = writeAddressesOf(model, id, target);
+      expect(sets(rawWrite), label).toEqual(refused === null ? [`setNumeric ${leaf?.paramId}:${leaf?.x}:${leaf?.y} ${stored[0]?.value}`] : []);
+    }
+  });
+
+  it("refuse a GEQ gain the side's current Limit does not allow, with no write, and keep one off the grid", async () => {
+    const target = { bus: "mix-1", side: "left", band: "1000" };
+    const [leaf] = writeAddressesOf("URX44", "bus.geq.gain", target);
+    for (const [raw, limit, code] of [
+      ["1600", "0", "invalid_input"],
+      ["700", "2", "invalid_input"],
+      ["-650", "2", "invalid_input"],
+      ["125", "2", null],
+    ] as const) {
+      const unit = new Unit({ "590:0": "2", "894:0": limit });
+      expect(await codeOf(writeStoredValues(new OperationContext(unit, "URX44"), "bus.geq.gain", target, [numeric(raw)])), raw).toBe(code);
+      expect(sets(unit), raw).toEqual(code === null ? [`setNumeric ${leaf?.paramId}:${leaf?.x}:${leaf?.y} ${raw}`] : []);
+    }
+  });
+
+  it("fail a knob read whole with its own cause at the component that failed, reading nothing after it, and blame none when stopped between", async () => {
+    for (const [index, component] of ["function", "parameter1", "parameter2"].entries()) {
+      const unit = new FakeTransport().script("getText", ...[read("No Assign"), read("Screen")].slice(0, index), rejected);
+      const failure = await failed(readStoredValues(new OperationContext(unit, "URX44"), "knob.assignment", { bank: 1, knob: "a" }));
+      expect(failure?.code).toBe("device_rejected");
+      expect(failure?.progress).toEqual({ failedComponent: component });
+      expect(unit.calls.length).toBe(index + 1);
+    }
+    for (const after of [0, 1, 2]) {
+      const unit = new FakeTransport();
+      const context = new OperationContext(unit, "URX44");
+      let answered = 0;
+      unit.getText = (address, request) => {
+        unit.calls.push({ method: "getText", address, ticket: request.requestTicket });
+        answered += 1;
+        if (answered === after) context.cancel("interrupted");
+        return Promise.resolve(read("No Assign"));
+      };
+      if (after === 0) context.cancel("interrupted");
+      const failure = await failed(readStoredValues(context, "knob.assignment", { bank: 1, knob: "a" }));
+      expect(failure?.code).toBe("interrupted");
+      expect(failure?.progress).toEqual({ failedComponent: null });
+      expect(unit.calls.length).toBe(after);
+    }
     expect((await failed(readStoredValues(new OperationContext(new FakeTransport(), "URX44"), "recorder.state", {})))?.code).toBe("unsupported_operation");
     expect((await failed(readStoredValues(new OperationContext(new FakeTransport(), "URX44"), "channel.fader", { channel: 99 })))?.code).toBe("invalid_input");
   });
 
-  it("write each value back as given, one request per address in order, with no plan and no prerequisite read", async () => {
+  it("write each value back as given, one request per address in order, with no plan", async () => {
     const panel = new FakeTransport().script("setNumeric", accepted);
     const stored = [numeric("0")];
     const result = await writeStoredValues(new OperationContext(panel, "URX44V"), "panel.stereo-selection", {}, stored);
@@ -135,9 +226,6 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
     expect(result).toEqual({ requested: stored, planned: stored, outcome: "accepted" });
     // The values sent are a copy: a later edit of the caller's array changes nothing.
     expect(Object.isFrozen(result.planned)).toBe(true);
-    const delay = new FakeTransport().script("setNumeric", accepted);
-    await writeStoredValues(new OperationContext(delay, "URX44V"), "bus.fx.parameter", { bus: "fx-2", effect: "mono-delay", parameter: "hpf" }, [numeric("3")]);
-    expect(delay.calls.map(({ method, value }) => ({ method, value }))).toEqual([{ method: "setNumeric", value: "3" }]);
     // A name's text as text, unchanged: an empty name and spaces included.
     const name = new FakeTransport().script("setText", accepted, accepted);
     await writeStoredValues(new OperationContext(name, "URX44"), "channel.name", { channel: 5 }, [text(" 5/ 6")]);
@@ -146,7 +234,7 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
       { method: "setText", value: " 5/ 6" },
       { method: "setText", value: "" },
     ]);
-    // A knob assignment the write does not list: its three strings in order, each a step.
+    // A knob assignment the write does not list: its three strings in order, each a step named by its component.
     const knob = new FakeTransport().script("setText", accepted, accepted, accepted);
     const triple = [text("No Assign"), text("Screen"), text("")];
     const written = await writeStoredValues(new OperationContext(knob, "URX44"), "knob.assignment", { bank: 1, knob: "c" }, triple);
@@ -155,10 +243,10 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
       { address: at(771, 2), value: "Screen" },
       { address: at(772, 2), value: "" },
     ]);
-    expect(written.steps?.map(({ requested, outcome }) => ({ requested, outcome }))).toEqual([
-      { requested: "No Assign", outcome: "accepted" },
-      { requested: "Screen", outcome: "accepted" },
-      { requested: "", outcome: "accepted" },
+    expect(written.steps).toEqual([
+      { component: "function", requested: "No Assign", planned: "No Assign", outcome: "accepted" },
+      { component: "parameter1", requested: "Screen", planned: "Screen", outcome: "accepted" },
+      { component: "parameter2", requested: "", planned: "", outcome: "accepted" },
     ]);
   });
 
@@ -182,6 +270,8 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
     expect((await failed(writeStoredValues(context, "channel.name", { channel: 1 }, [numeric("0")])))?.code).toBe("unsupported_operation");
     expect((await failed(writeStoredValues(context, "knob.assignment", { bank: 1, knob: "a" }, [text("No Assign"), numeric("0"), text("")])))?.code).toBe("invalid_input");
     expect((await failed(writeStoredValues(context, "recorder.state", {}, [numeric("0")])))?.code).toBe("unsupported_operation");
+    // A value is checked before the prerequisites: no selector read either.
+    expect((await failed(writeStoredValues(context, "bus.fx.parameter", { bus: "fx-2", effect: "mono-delay", parameter: "hpf" }, [text("3")])))?.code).toBe("invalid_input");
     expect(none.calls).toEqual([]);
   });
 
@@ -189,18 +279,18 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
     const partial = new FakeTransport().script("setText", accepted, rejected);
     const failure = await failed(writeStoredValues(new OperationContext(partial, "URX44"), "knob.assignment", { bank: 1, knob: "b" }, [text("No Assign"), text("Screen"), text("")]));
     expect(failure?.code).toBe("device_rejected");
-    const progress = failure?.progress as { outcome: string; steps: { outcome: string; responseCode?: string }[] };
+    const progress = failure?.progress as { outcome: string; steps: { component: string; outcome: string; responseCode?: string }[] };
     expect(progress.outcome).toBe("rejected");
-    expect(progress.steps.map(({ outcome, responseCode }) => ({ outcome, responseCode }))).toEqual([
-      { outcome: "accepted", responseCode: undefined },
-      { outcome: "rejected", responseCode: "400" },
-      { outcome: "not_sent", responseCode: undefined },
+    expect(progress.steps.map(({ component, outcome, responseCode }) => ({ component, outcome, responseCode }))).toEqual([
+      { component: "function", outcome: "accepted", responseCode: undefined },
+      { component: "parameter1", outcome: "rejected", responseCode: "400" },
+      { component: "parameter2", outcome: "not_sent", responseCode: undefined },
     ]);
     expect(partial.calls.length).toBe(2);
     // A step whose answer cannot be read may have been taken: uncertain, with no code of the unit's.
     const unreadable = new FakeTransport().script("setText", accepted, { kind: "nonsense" });
     const uncertain = await failed(writeStoredValues(new OperationContext(unreadable, "URX44"), "knob.assignment", { bank: 1, knob: "b" }, [text("No Assign"), text("Screen"), text("")]));
-    expect((uncertain?.progress as { outcome: string; steps: { outcome: string; responseCode?: string }[] }).steps.map(({ outcome, responseCode }) => ({ outcome, responseCode }))).toEqual([
+    expect((uncertain?.progress as { steps: { outcome: string; responseCode?: string }[] }).steps.map(({ outcome, responseCode }) => ({ outcome, responseCode }))).toEqual([
       { outcome: "accepted", responseCode: undefined },
       { outcome: "uncertain", responseCode: undefined },
       { outcome: "not_sent", responseCode: undefined },

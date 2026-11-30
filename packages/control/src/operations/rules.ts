@@ -59,7 +59,9 @@ import {
   readTextDecoded,
   refuse,
   targetOf,
+  readStored,
   writeRaw,
+  writeStoredAt,
   writeText,
 } from "./setting-io.js";
 import type { ParameterAddress } from "./transport.js";
@@ -357,8 +359,18 @@ function dryRunOf<V>(run: (context: OperationContext, target: unknown, requested
 }
 
 /** A read-only setting's handler (a known setting without a write): no plan, write, validation or dry run. */
-export function readOnly<H extends { plan?: unknown; write?: unknown; validate?: unknown; dryRun?: unknown; writeAddresses?: unknown; storedAddresses?: unknown }>(handler: H) {
-  const { plan: _plan, write: _write, validate: _validate, dryRun: _dryRun, writeAddresses: _writeAddresses, storedAddresses: _storedAddresses, ...rest } = handler;
+export function readOnly<H extends { plan?: unknown; write?: unknown; validate?: unknown; dryRun?: unknown; writeAddresses?: unknown; storedAddresses?: unknown; readStored?: unknown; writeStored?: unknown }>(handler: H) {
+  const {
+    plan: _plan,
+    write: _write,
+    validate: _validate,
+    dryRun: _dryRun,
+    writeAddresses: _writeAddresses,
+    storedAddresses: _storedAddresses,
+    readStored: _readStored,
+    writeStored: _writeStored,
+    ...rest
+  } = handler;
   return rest;
 }
 
@@ -393,7 +405,16 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
     /** That address with the kind of value stored there: a name, a string or a number; no traffic. */
     storedAddresses(model: string, target: unknown): readonly StoredAddress[] {
       const { at, codec } = resolve(model, target, true);
-      return [{ at, kind: codec.name === true ? "name" : codec.text ? "text" : "numeric" }];
+      return [{ at, kind: storedKindOf(codec) }];
+    },
+    /** The value stored there as the unit returns it, after the write's own target resolution: one read. */
+    async readStored(context: OperationContext, target: unknown): Promise<readonly StoredValue[]> {
+      const { at, codec } = resolve(context.model, target, true);
+      return Object.freeze([await readStored(context, at, storedKindOf(codec))]);
+    },
+    /** `stored` written back there as given (checked against `storedAddresses`): one write, no plan. */
+    writeStored(context: OperationContext, target: unknown, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
+      return writeStoredAt(context, resolve(context.model, target, true).at, stored);
     },
     /**
      * The read address and decoder without traffic, for a stored value (a
@@ -615,6 +636,11 @@ export interface StoredAddress {
   readonly kind: StoredKind;
 }
 
+/** The kind of value a codec's address stores. */
+function storedKindOf(codec: Codec): StoredKind {
+  return codec.name === true ? "name" : codec.text ? "text" : "numeric";
+}
+
 function contextCodec(rule: ContextStopsRule, stops: readonly number[]): Codec {
   return stopsCodec({ kind: "stops", unit: rule.unit, stops, scale: rule.scale, ordinal: 0 });
 }
@@ -748,6 +774,18 @@ export function fxParameterSetting<V>(rule: FxParameterRule) {
     /** That slot, which stores a number; no traffic. */
     storedAddresses(model: string, target: unknown): readonly StoredAddress[] {
       return [{ at: leaf(resolve(model, target)), kind: "numeric" }];
+    },
+    /** The number stored at the slot, after the read's own selector check (and Room Size read): `read`'s requests, undecoded. */
+    async readStored(context: OperationContext, target: unknown): Promise<readonly StoredValue[]> {
+      const resolved = resolve(context.model, target);
+      await prepare(context, resolved);
+      return Object.freeze([await readStored(context, leaf(resolved), "numeric")]);
+    },
+    /** `stored` written back to the slot as given, after the write's own selector check (and Room Size read): no plan. */
+    async writeStored(context: OperationContext, target: unknown, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
+      const resolved = resolve(context.model, target);
+      await prepare(context, resolved);
+      return writeStoredAt(context, leaf(resolved), stored);
     },
     /**
      * The decoding of a stored numeric value at the parameter's slot, as its
@@ -947,6 +985,18 @@ export function insertParameterSetting<V>(rule: InsertParameterRule) {
     storedAddresses(model: string, target: unknown): readonly StoredAddress[] {
       return [{ at: resolve(model, target).leaf, kind: "numeric" }];
     },
+    /** The number stored at the engine's slot, after the read's own selector reads: `read`'s requests, undecoded. */
+    async readStored(context: OperationContext, target: unknown): Promise<readonly StoredValue[]> {
+      const resolved = resolve(context.model, target);
+      await prepare(context, resolved);
+      return Object.freeze([await readStored(context, resolved.leaf, "numeric")]);
+    },
+    /** `stored` written back to the engine's slot as given, after the write's own selector reads: no plan. */
+    async writeStored(context: OperationContext, target: unknown, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
+      const resolved = resolve(context.model, target);
+      await prepare(context, resolved);
+      return writeStoredAt(context, resolved.leaf, stored);
+    },
     /** The decoding of a stored value at the parameter's engine slot, as its read decodes it, after the same static checks; no traffic. */
     decoder(model: string, target: unknown): (stored: StoredValue) => V | undefined {
       const { codec } = resolve(model, target);
@@ -1113,6 +1163,13 @@ export function eqTypeGated<V, I = V>(base: ReturnType<typeof handler<V, I>>, ga
       await requireEqType(context, gain, eqTypeOf(own));
       return base.write(context, own, requested);
     },
+    /** `stored` written back as given after the write's own EQ Type read: no plan. */
+    async writeStored(context: OperationContext, target: unknown, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
+      const own = fixed(target);
+      base.storedAddresses(context.model, own);
+      await requireEqType(context, gain, eqTypeOf(own));
+      return base.writeStored(context, own, stored);
+    },
   };
 }
 
@@ -1183,6 +1240,24 @@ export function geqGainSetting(rule: GeqGainRule) {
     /** That address, which stores a number; no traffic. */
     storedAddresses(model: string, target: unknown): readonly StoredAddress[] {
       return [{ at: resolve(model, target, true).leaf, kind: "numeric" }];
+    },
+    /** The number stored at the band, as `read` reads it (no prerequisite), undecoded. */
+    async readStored(context: OperationContext, target: unknown): Promise<readonly StoredValue[]> {
+      return Object.freeze([await readStored(context, resolve(context.model, target, true).leaf, "numeric")]);
+    },
+    /**
+     * `stored` written back to the band as given, after the write's own EQ
+     * Type and Limit reads: a gain the side's current Limit does not allow is
+     * refused as the write refuses it; an off-grid one is kept. No plan.
+     */
+    async writeStored(context: OperationContext, target: unknown, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
+      const resolved = resolve(context.model, target, true);
+      const range = (await prepare(context, resolved)) as { min: number; max: number };
+      const gain = decodeGain((stored[0] as StoredValue).value);
+      if (gain === undefined || gain < range.min || gain > range.max) {
+        return refuse("invalid_input");
+      }
+      return writeStoredAt(context, resolved.leaf, stored);
     },
     /** The band's address and decoder without traffic, as `read` uses them (a file value reads like a device one). */
     locate(model: string, target: unknown): { at: ParameterAddress; text: boolean; decode: (raw: string) => number | undefined } {
@@ -1363,6 +1438,12 @@ export function deviceRuleSetting<V, I = V>(rule: DeviceSettingRule) {
       const { at, raw, planned: p } = planned(context.model, target, requested);
       await prepare(context);
       return writeRaw(context, at, raw, { requested: canonicalRequest(requested), planned: p });
+    },
+    /** `stored` written back as given after the write's own prerequisite reads: no plan. */
+    async writeStored(context: OperationContext, target: unknown, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
+      const { at } = resolve(context.model, target);
+      await prepare(context);
+      return writeStoredAt(context, at, stored);
     },
   };
 }

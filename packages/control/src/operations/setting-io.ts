@@ -112,6 +112,17 @@ export async function readStored(context: OperationContext, at: ParameterAddress
   return Object.freeze({ kind: raw.kind === "text" ? "text" : "numeric", value: raw.value });
 }
 
+/**
+ * The write back of `stored[index]` to `at` as given, with no plan: a
+ * number as a numeric write, a string or a name's text as a text write;
+ * reported like `writeRaw` with `stored` as both requested and planned.
+ */
+export function writeStoredAt(context: OperationContext, at: ParameterAddress, stored: readonly StoredValue[], index = 0): Promise<WriteResult<readonly StoredValue[]>> {
+  const value = stored[index] as StoredValue;
+  const plan = { requested: stored, planned: stored };
+  return value.kind === "numeric" ? writeRaw(context, at, value.value, plan) : writeText(context, at, value.value, plan);
+}
+
 /** The single name read of `at` (F03-K): received text as is, or a numeric preset index. */
 export async function readName(context: OperationContext, at: ParameterAddress): Promise<Reading<ChannelName>> {
   const { raw, observedAt } = await readValue(context, context.getName(at));

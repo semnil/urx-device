@@ -37,10 +37,10 @@ import {
 import { urxfValue, type UrxfChunk } from "../catalog/urxf.js";
 import type { OperationContext } from "./context.js";
 import type { ParameterAddress } from "./transport.js";
-import { marksOf, OperationFailureError } from "./failure.js";
+import { OperationFailureError } from "./failure.js";
 import type { HeldValue, StoredAddress, StoredValue } from "./rules.js";
 import { isI64Text } from "../catalog/i64.js";
-import { readStored, refuse, targetOf, writeRaw, writeText } from "./setting-io.js";
+import { refuse, targetOf } from "./setting-io.js";
 import {
   compAttack,
   compAutoMakeup,
@@ -168,7 +168,7 @@ import { integrationActive, integrationPostFaderSource, knobBank, panelSendsTarg
 import { knobAssignment } from "./knob.js";
 import { recorderCardPresent, recorderSource, recorderState, recorderTrackCount, sceneCurrent, sceneCursor } from "./scene-recorder.js";
 import { canonicalRequest, type DecimalValue } from "../catalog/decimal.js";
-import type { AffectedConditions, CompositeStep, DryRunPlan, Reading, VerifiedPlan, WritePlan, WriteProgress, WriteResult } from "./results.js";
+import type { AffectedConditions, DryRunPlan, Reading, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
 
 type Target<K extends SettingId> = SettingTypes[K]["target"];
 type Value<K extends SettingId> = SettingTypes[K]["value"];
@@ -215,6 +215,10 @@ export interface WriteHandler<K extends SettingId> extends ReadHandler<K> {
   writeAddresses(model: string, target: Target<K>): readonly ParameterAddress[];
   /** The same addresses, in the same order and after the same checks, each with the kind of value stored there; no traffic. */
   storedAddresses(model: string, target: Target<K>): readonly StoredAddress[];
+  /** The values stored there as the unit returns them, after the read's own prerequisites; undecoded. */
+  readStored(context: OperationContext, target: Target<K>): Promise<readonly StoredValue[]>;
+  /** `stored`, checked against `storedAddresses`, written back as given after the write's own prerequisites; no plan. */
+  writeStored(context: OperationContext, target: Target<K>, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>>;
   /**
    * The plan with the operation's required prerequisite reads, sending no
    * write (O13); absent where the plan needs no device state. A condition in
@@ -502,24 +506,17 @@ export function writeAddressesOf(model: string, id: SettingId, target: unknown):
 
 /**
  * The values stored at the addresses a write of `id` at `target` sends to
- * (`writeAddressesOf`), in that order, as the unit returns them and with no
- * decoding: one read per address and no prerequisite read. A name address
- * gives its text, or its numeric preset index as a numeric value; a string
- * address its text; any other its number. They are what `writeStoredValues`
- * writes back, for a value the setting's own write cannot plan.
+ * (`writeAddressesOf`), in that order, as the unit returns them, with no
+ * decoding: the requests the setting's own read makes (an effect
+ * parameter's selector check first), each address read once. A name address
+ * gives its text, or its numeric preset index as a number; a string address
+ * its text; any other its number. They are what `writeStoredValues` writes
+ * back, for a value the setting's own write cannot plan.
  */
 export function readStoredValues(context: OperationContext, id: SettingId, target: unknown): Promise<readonly StoredValue[]> {
-  return settled(async () => {
+  return settled(() => {
     const handler = writeHandler(id as WritableSettingId, context.model, target) as unknown as WriteHandler<SettingId>;
-    const stored: StoredValue[] = [];
-    for (const { at, kind } of handler.storedAddresses(context.model, target as never)) {
-      // Stopped before or between the requests: nothing more is read.
-      if (context.stopping !== undefined) {
-        throw new OperationFailureError({ code: context.stopping, phase: "preparation", progress: null });
-      }
-      stored.push(await readStored(context, at, kind));
-    }
-    return Object.freeze(stored);
+    return handler.readStored(context, target as never);
   });
 }
 
@@ -545,50 +542,20 @@ function storedPlan(addresses: readonly StoredAddress[], stored: unknown): reado
 
 /**
  * Writes `stored` back to the addresses a write of `id` at `target` sends
- * to, each value as `readStoredValues` gave it there, in order: one request
- * per address, with no plan and no prerequisite read. Every value is checked
- * before any is sent: one per address, of the kind the address stores (a
- * name's text as text); a numeric preset index for a name address is
- * unsupported, as the unit refuses it. Sent as given, never transformed. A
- * request that fails keeps the ones accepted before it and leaves the rest
- * unsent (O11), each step reported where there are several.
+ * to, each value as `readStoredValues` gave it there, in order, with no
+ * plan: after the target's checks, every value is checked before any
+ * request (one per address, of the kind the address stores; a name's
+ * numeric preset index is unsupported, as the unit refuses it), then the
+ * setting's own write prerequisites are read (an effect's selector, a GEQ's
+ * EQ Type and Limit, a device setting's conditions), refusing as the write
+ * does, and each value is sent unchanged. A failed step keeps the accepted
+ * ones before it and leaves the rest unsent (O11).
  */
 export function writeStoredValues(context: OperationContext, id: SettingId, target: unknown, stored: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
-  return settled(async () => {
+  return settled(() => {
     const handler = writeHandler(id as WritableSettingId, context.model, target) as unknown as WriteHandler<SettingId>;
-    const addresses = handler.storedAddresses(context.model, target as never);
-    const values = storedPlan(addresses, stored);
-    const plan = { requested: values, planned: values };
-    const send = (index: number) => {
-      const { at, kind } = addresses[index] as StoredAddress;
-      const { value } = values[index] as StoredValue;
-      return kind === "numeric" ? writeRaw(context, at, value, plan) : writeText(context, at, value, plan);
-    };
-    if (addresses.length === 1) {
-      return send(0);
-    }
-    const steps: CompositeStep[] = values.map((value, index) => {
-      const { at } = addresses[index] as StoredAddress;
-      return { component: `${at.paramId}:${at.x}:${at.y}`, requested: value.value, planned: value.value, outcome: "not_sent" as const };
-    });
-    for (const index of steps.keys()) {
-      try {
-        await send(index);
-        steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
-      } catch (error) {
-        // A single write always fails with its progress: its outcome, and the unit's code for a rejection.
-        const failure = (error as OperationFailureError<WriteProgress<unknown>>).failure;
-        const { outcome, responseCode } = failure.progress as WriteProgress<unknown>;
-        steps[index] = { ...(steps[index] as CompositeStep), outcome, ...(responseCode === undefined ? {} : { responseCode }) };
-        throw new OperationFailureError<WriteProgress<readonly StoredValue[]>>({
-          code: failure.code,
-          phase: failure.phase,
-          progress: { ...plan, outcome, steps },
-          ...marksOf(failure),
-        });
-      }
-    }
-    return { ...plan, outcome: "accepted" as const, steps };
+    const values = storedPlan(handler.storedAddresses(context.model, target as never), stored);
+    return handler.writeStored(context, target as never, values);
   });
 }
 
