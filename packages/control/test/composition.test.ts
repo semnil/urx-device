@@ -383,10 +383,19 @@ describe("CURRENT composition (K36, F18)", () => {
       }));
       for (const extra of [710, 766, 839, ...(model === "URX22" ? [736] : [])]) paramIds.add(extra);
       expect([...SCENE_EXTERNAL].sort((a, b) => a - b), model).toEqual([...paramIds].sort((a, b) => a - b));
-      // Ahead of every other reason: MONITOR's sources as the file stores them here, which their write does not take,
-      // and a file with no CUE Mode row are other omissions in the whole import and scope exclusions in the scene.
+      // Ahead of every other reason: MONITOR's sources at the MONITOR's own lanes, which their write does not take, and a
+      // file with no CUE Mode row are other omissions in the whole import and scope exclusions in the scene. A lane's raw
+      // is what a write of it to the other MONITOR sends, since that write takes it.
+      const ownLanes: Record<string, number> = {};
+      for (const [y, bus, other] of [[0, "monitor-1", "monitor-2"], [1, "monitor-2", "monitor-1"]] as const) {
+        for (const [paramId, side] of [[719, "left"], [720, "right"]] as const) {
+          const unit = new FakeTransport().script("setNumeric", { kind: "success", value: null, evidence: { state: "accepted" } });
+          await writeSetting(new OperationContext(unit, model), ...(["bus.source", { bus: other, side }, `${bus}-${side}`] as unknown as WriteArgs));
+          ownLanes[`${paramId}:${y}`] = Number(unit.calls[0]?.value);
+        }
+      }
       const cue = ((settingHandlers as unknown as Record<string, { locate: Locate }>)["cue.mode"]?.locate(model, {}) as { at: { paramId: number; x: string } }).at;
-      const plain = synthesize(model);
+      const plain = synthesize(model, ownLanes);
       const params = new Map([...plain.current.params].filter(([id]) => id !== cue.paramId + Number(cue.x)));
       const current = { ...plain.current, params };
       const older: UrxfFile = { ...plain, current, chunks: [current] };
