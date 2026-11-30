@@ -26,13 +26,17 @@ async function observe(id: string, raw: string, model = "URX44", target: object 
 }
 
 describe("scene references (F14-R)", () => {
-  it("map all 67 references for both fields on every model, and nothing else", async () => {
+  it("map all 71 references for both fields on every model, and nothing else", async () => {
     const references: [string, string][] = [
       ["32768", "initial"],
       ...Array.from({ length: 63 }, (_, i): [string, string] => [`${i}`, `user-${i + 1}`]),
       ["32769", "preset-1"],
       ["32770", "preset-2"],
       ["32771", "preset-3"],
+      ["32772", "preset-4"],
+      ["32773", "preset-5"],
+      ["32774", "preset-6"],
+      ["32775", "preset-7"],
     ];
     for (const [id, paramId] of [
       ["scene.current", 781],
@@ -43,7 +47,7 @@ describe("scene references (F14-R)", () => {
           expect(await observe(id, raw, model), `${id} ${model} ${raw}`).toEqual({ value, address: { paramId, x: "0", y: "0" } });
         }
       }
-      for (const raw of ["63", "32767", "32772", "-1", "101"]) {
+      for (const raw of ["63", "32767", "32776", "-1", "101"]) {
         expect(await observe(id, raw), `${id} ${raw}`).toEqual({ code: "invalid_response", calls: 1 });
       }
       expect((await failed(writeAny(new OperationContext(new FakeTransport(), "URX44"), id, {}, "user-1")))?.code).toBe("unsupported_operation");
@@ -177,7 +181,7 @@ describe("recorder sources on every track (F16-R)", () => {
     // Every scene and recorder read with an invalid answer is one request, reported as invalid.
     for (const [id, raw] of [
       ["scene.current", "64"],
-      ["scene.cursor", "32772"],
+      ["scene.cursor", "32776"],
       ["recorder.state", "6"],
       ["recorder.card-present", "2"],
       ["recorder.track-count", "9"],
