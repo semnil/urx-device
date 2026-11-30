@@ -216,6 +216,33 @@ describe("the values stored where a write sends (readStoredValues, writeStoredVa
       expect(failure?.progress).toEqual({ failedComponent: null });
       expect(unit.calls.length).toBe(after);
     }
+    // A MIX name or color reads both instances as one composite (F03-G, O12): the same failures, by instance.
+    for (const [id, method, value] of [
+      ["bus.name", "getName", { kind: "success", value: { kind: "text", value: "MIX1" }, evidence: { state: "read" } }],
+      ["bus.color", "getNumeric", read("3")],
+    ] as const) {
+      for (const [index, component] of ["instance-1", "instance-2"].entries()) {
+        const unit = new FakeTransport().script(method, ...[value].slice(0, index), rejected);
+        const failure = await failed(readStoredValues(new OperationContext(unit, "URX22"), id, { bus: "mix-2" }));
+        expect([failure?.code, failure?.progress], `${id} ${component}`).toEqual(["device_rejected", { failedComponent: component }]);
+        expect(unit.calls.map((call) => call.address.y), `${id} ${component}`).toEqual(["2", "3"].slice(0, index + 1));
+      }
+      for (const after of [0, 1]) {
+        const unit = new FakeTransport();
+        const context = new OperationContext(unit, "URX22");
+        let answered = 0;
+        unit[method] = (address, request) => {
+          unit.calls.push({ method, address, ticket: request.requestTicket });
+          answered += 1;
+          if (answered === after) context.cancel("interrupted");
+          return Promise.resolve(value);
+        };
+        if (after === 0) context.cancel("interrupted");
+        const failure = await failed(readStoredValues(context, id, { bus: "mix-1" }));
+        expect([failure?.code, failure?.cancelled, failure?.progress], `${id} after ${after}`).toEqual(["interrupted", true, { failedComponent: null }]);
+        expect(unit.calls.length, `${id} after ${after}`).toBe(after);
+      }
+    }
     expect((await failed(readStoredValues(new OperationContext(new FakeTransport(), "URX44"), "recorder.state", {})))?.code).toBe("unsupported_operation");
     expect((await failed(readStoredValues(new OperationContext(new FakeTransport(), "URX44"), "channel.fader", { channel: 99 })))?.code).toBe("invalid_input");
   });

@@ -62,6 +62,7 @@ import {
   refuse,
   targetOf,
   checkedStored,
+  eachComponent,
   readStored,
   stepFailure,
   writeRaw,
@@ -444,13 +445,18 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
     writeComponents(model: string, target: unknown): readonly string[] {
       return instanceComponents(sends(resolve(model, target, true)).length);
     },
-    /** The values stored there as the unit returns them, after the write's own target resolution: one read each, in order. */
+    /** The values stored there as the unit returns them, after the write's own target resolution: one read each, in order, failing whole. */
     async readStored(context: OperationContext, target: unknown): Promise<readonly StoredValue[]> {
       const resolved = resolve(context.model, target, true);
-      const stored: StoredValue[] = [];
-      for (const at of sends(resolved)) {
-        stored.push(await readStored(context, at, storedKindOf(resolved.codec)));
+      const addresses = sends(resolved);
+      if (addresses.length < 2) {
+        return Object.freeze([await readStored(context, resolved.at, storedKindOf(resolved.codec))]);
       }
+      // One read per required instance, as a composite read (O12): a failed one names its instance.
+      const stored: StoredValue[] = [];
+      await eachComponent(context, instanceComponents(addresses.length), async (index) => {
+        stored.push(await readStored(context, addresses[index] as ParameterAddress, storedKindOf(resolved.codec)));
+      });
       return Object.freeze(stored);
     },
     /**

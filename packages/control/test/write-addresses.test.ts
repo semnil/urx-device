@@ -17,7 +17,7 @@ import { targetsOf } from "../src/composition/targets.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import * as operations from "../src/operations/index.js";
-import { previewSetting, settingHandlers, validateSetting, writeAddressesOf, writeSetting, type WriteArgs } from "../src/operations/registry.js";
+import { previewSetting, settingHandlers, validateSetting, writeAddressesOf, writeComponentsOf, writeSetting, type WriteArgs } from "../src/operations/registry.js";
 import { FakeTransport } from "./fake-transport.js";
 
 const address = (paramId: number, y: number) => ({ paramId, x: "0", y: `${y}` });
@@ -51,10 +51,14 @@ describe("the addresses a write sends to (writeAddressesOf)", () => {
           const label = `${model} ${id} ${JSON.stringify(target)}`;
           if (refusal(() => validateSetting(model, ...([id, target, probe] as unknown as WriteArgs))) === "unsupported_operation") {
             expect(refusal(() => writeAddressesOf(model, id, target)), label).toBe("unsupported_operation");
+            expect(refusal(() => writeComponentsOf(model, id, target)), label).toBe("unsupported_operation");
             refused += 1;
             continue;
           }
           const addresses = writeAddressesOf(model, id, target);
+          // Instance components only where a write sends more than one required instance (F03-G, O11).
+          const instances = (id === "bus.name" || id === "bus.color") && (target as { bus: string }).bus.startsWith("mix-");
+          expect(writeComponentsOf(model, id, target), label).toEqual(instances ? ["instance-1", "instance-2"] : []);
           // A value the write plans without device state, from a stored value its read decodes; a write that needs state is traced elsewhere.
           const value = CANDIDATES.map((raw) => locate(model, target).decode(`${raw}`))
             .map((decoded) => (typeof decoded === "object" && decoded !== null && (decoded as { kind?: string }).kind === "text" ? (decoded as { text: string }).text : decoded))
@@ -70,6 +74,17 @@ describe("the addresses a write sends to (writeAddressesOf)", () => {
     }
     expect(refused).toBeGreaterThan(200);
     expect(traced).toBeGreaterThan(1500);
+  });
+
+  it("refuse the components of a write as its addresses refuse, for a setting written by its own operation too", () => {
+    for (const id of ["channel.insert-fx.parameter", "bus.insert-fx.parameter", "bus.fx.parameter", "bus.geq.gain", "knob.assignment"] as const) {
+      expect(refusal(() => writeComponentsOf("URX22", id, {})), id).toBe(refusal(() => writeAddressesOf("URX22", id, {})));
+      expect(refusal(() => writeComponentsOf("URX22", id, {})), id).toBe("invalid_input");
+    }
+    expect(refusal(() => writeComponentsOf("URX22", "bus.geq.gain", { bus: "stereo", side: "left", band: "25" }))).toBe("unsupported_operation");
+    expect(refusal(() => writeComponentsOf("UNKNOWN", "knob.assignment", { bank: 1, knob: "a" }))).toBe("unsupported_operation");
+    // A knob assignment's three components are its own (O11), not instances.
+    expect(writeComponentsOf("URX22", "knob.assignment", { bank: 1, knob: "a" })).toEqual([]);
   });
 
   it("name an effect parameter's engine or FX array slot, and a knob assignment's three components", () => {

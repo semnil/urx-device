@@ -7,11 +7,10 @@
 import { KNOB_RULES } from "../catalog/integration-panel.js";
 import type { KnobAssignment, KnobAssignmentReading } from "../catalog/settings.js";
 import type { OperationContext } from "./context.js";
-import { marksOf, OperationFailureError } from "./failure.js";
-import type { CompositeReadProgress, CompositeStep, Reading, WritePlan, WriteResult } from "./results.js";
+import type { CompositeStep, Reading, WritePlan, WriteResult } from "./results.js";
 import type { StoredAddress, StoredValue } from "./rules.js";
 import type { ParameterAddress } from "./transport.js";
-import { address, checkedStored, modelOf, readStored, readTextDecoded, refuse, stepFailure, targetOf, writeStoredAt, writeText } from "./setting-io.js";
+import { address, checkedStored, eachComponent, modelOf, readStored, readTextDecoded, refuse, stepFailure, targetOf, writeStoredAt, writeText } from "./setting-io.js";
 
 const rule = KNOB_RULES["knob.assignment"];
 
@@ -43,35 +42,6 @@ function planOf(requested: unknown) {
   return { value, values, steps };
 }
 
-/**
- * Runs `step` for each component in order. Stopped before or between
- * component requests, no component is to blame and the failure is the
- * operation's cancellation; a failed request fails the
- * whole read with its own cause and names that component (O12), no value
- * read before it exposed.
- */
-async function eachComponent(context: OperationContext, step: (component: (typeof rule.components)[number]) => Promise<void>): Promise<void> {
-  for (const component of rule.components) {
-    if (context.stopping !== undefined) {
-      // The operation's cancellation, as a request the transport cancelled reports it.
-      throw new OperationFailureError<CompositeReadProgress>({ code: context.stopping, phase: "preparation", progress: { failedComponent: null }, cancelled: true });
-    }
-    try {
-      await step(component);
-    } catch (error) {
-      if (!(error instanceof OperationFailureError)) {
-        throw error;
-      }
-      throw new OperationFailureError<CompositeReadProgress>({
-        code: error.failure.code,
-        phase: error.failure.phase,
-        progress: { failedComponent: component.name },
-        ...marksOf(error.failure),
-      });
-    }
-  }
-}
-
 export const knobAssignment = {
   /** The bank and knob checked without traffic: the refusal a read would make before any request. */
   check(model: string, target: unknown): void {
@@ -90,7 +60,8 @@ export const knobAssignment = {
   async read(context: OperationContext, target: unknown): Promise<Reading<KnobAssignmentReading>> {
     const y = slot(context.model, target);
     const components: Record<string, Reading<string>> = {};
-    await eachComponent(context, async (component) => {
+    await eachComponent(context, rule.components.map((component) => component.name), async (index) => {
+      const component = rule.components[index] as (typeof rule.components)[number];
       // An actual string each; an empty string is a value.
       components[component.name] = await readTextDecoded(context, address(component.paramId, y), (text) => text);
     });
@@ -101,7 +72,8 @@ export const knobAssignment = {
   async readStored(context: OperationContext, target: unknown): Promise<readonly StoredValue[]> {
     const y = slot(context.model, target);
     const stored: StoredValue[] = [];
-    await eachComponent(context, async (component) => {
+    await eachComponent(context, rule.components.map((component) => component.name), async (index) => {
+      const component = rule.components[index] as (typeof rule.components)[number];
       stored.push(await readStored(context, address(component.paramId, y), "text"));
     });
     return Object.freeze(stored);

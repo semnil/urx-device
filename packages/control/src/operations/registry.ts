@@ -504,7 +504,12 @@ export function writeSetting<A extends WriteArgs | DecimalWriteArgs>(
  */
 export function writeComponentsOf(model: string, id: SettingId, target: unknown): readonly string[] {
   const handler = writeHandler(id as WritableSettingId, model, target) as unknown as WriteHandler<SettingId>;
-  return handler.writeComponents?.(model, target as never) ?? [];
+  if (handler.writeComponents !== undefined) {
+    return handler.writeComponents(model, target as never);
+  }
+  // A setting written by its own operation: the same checks as its write addresses, and no instance components.
+  handler.writeAddresses(model, target as never);
+  return [];
 }
 
 /**

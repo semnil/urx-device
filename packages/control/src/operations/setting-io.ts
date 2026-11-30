@@ -8,7 +8,7 @@ import { isModel, type Model } from "../catalog/models.js";
 import type { OperationContext, Received } from "./context.js";
 import { marksOf, OperationFailureError, type OperationCause } from "./failure.js";
 import type { NativeFailure, NativePostResult, NativeReadResult, PostEvidence } from "./native.js";
-import type { CompositeStep, Reading, WriteOutcome, WritePlan, WriteProgress, WriteResult } from "./results.js";
+import type { CompositeReadProgress, CompositeStep, Reading, WriteOutcome, WritePlan, WriteProgress, WriteResult } from "./results.js";
 import type { StoredAddress, StoredKind, StoredValue } from "./rules.js";
 import type { ParameterAddress } from "./transport.js";
 
@@ -256,4 +256,32 @@ export function stepFailure<V>(error: unknown, steps: CompositeStep[], index: nu
     progress: { ...plan, outcome: steps[index]?.outcome ?? "uncertain", steps },
     ...marksOf(error.failure),
   });
+}
+
+/**
+ * `step` for each of `components` in order, as a composite read makes its
+ * requests (O12): a stop before or between them fails with no component to
+ * blame, and a failed request names its component, with the request's own
+ * cause; nothing read before it is returned.
+ */
+export async function eachComponent(context: OperationContext, components: readonly string[], step: (index: number) => Promise<void>): Promise<void> {
+  for (const [index, component] of components.entries()) {
+    if (context.stopping !== undefined) {
+      // The operation's cancellation, as a request the transport cancelled reports it.
+      throw new OperationFailureError<CompositeReadProgress>({ code: context.stopping, phase: "preparation", progress: { failedComponent: null }, cancelled: true });
+    }
+    try {
+      await step(index);
+    } catch (error) {
+      if (!(error instanceof OperationFailureError)) {
+        throw error;
+      }
+      throw new OperationFailureError<CompositeReadProgress>({
+        code: error.failure.code,
+        phase: error.failure.phase,
+        progress: { failedComponent: component },
+        ...marksOf(error.failure),
+      });
+    }
+  }
 }
