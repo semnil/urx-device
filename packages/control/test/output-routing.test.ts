@@ -122,70 +122,59 @@ describe("output and STREAMING source lanes (F07-R)", () => {
     }
   });
 
-  it("write each destination's own list once, untagged to outputs and tagged to STREAMING", async () => {
+  it("write each destination's own list as source pairs, both sides in order, untagged to outputs and tagged to STREAMING; no side alone", async () => {
     const write = async (id: string, target: object, value: string, model = "URX44") => {
-      const transport = new FakeTransport().script("setNumeric", accepted);
+      const transport = new FakeTransport().script("setNumeric", accepted, accepted);
       const outcome = await writeAny(new OperationContext(transport, model), id, target, value).then(
         () => "accepted",
         (error: unknown) => operationFailureOf(error)?.code,
       );
       return { outcome, calls: transport.calls.map(({ address, value: sent }) => ({ address, sent })) };
     };
-    expect(await write("output.source", { output: "main", side: "right" }, "monitor-1-left")).toEqual({
-      outcome: "accepted",
-      calls: [{ address: at(730, 1), sent: "336" }],
-    });
-    expect(await write("output.source", { output: "usb-main-a", side: "right" }, "channel-2")).toEqual({
-      outcome: "accepted",
-      calls: [{ address: at(732, 1), sent: "1" }],
-    });
-    expect((await write("output.source", { output: "usb-sub", side: "left" }, "none")).calls).toEqual([{ address: at(735, 0), sent: "4294967295" }]);
+    const both = (paramId: [number, number], y: [number, number], left: string, right: string) => [
+      { address: at(paramId[0], y[0]), sent: left },
+      { address: at(paramId[1], y[1]), sent: right },
+    ];
+    expect(await write("output.source-pair", { output: "main" }, "monitor-1")).toEqual({ outcome: "accepted", calls: both([730, 730], [0, 1], "336", "337") });
+    expect(await write("output.source-pair", { output: "usb-main-a" }, "channel-2")).toEqual({ outcome: "accepted", calls: both([732, 732], [0, 1], "1", "1") });
+    expect((await write("output.source-pair", { output: "usb-sub" }, "none")).calls).toEqual(both([735, 735], [0, 1], "4294967295", "4294967295"));
     // A channel lane at MAIN, LINE and a MONITOR, and a MONITOR lane at a USB output: the unit takes and holds each.
-    expect(await write("output.source", { output: "main", side: "left" }, "channel-1")).toEqual({
-      outcome: "accepted",
-      calls: [{ address: at(730, 0), sent: "0" }],
-    });
-    expect((await write("output.source", { output: "line", side: "right" }, "channel-11-right")).calls).toEqual([{ address: at(731, 1), sent: "11" }]);
-    expect((await write("output.source", { output: "main", side: "right" }, "channel-9-right", "URX22")).calls).toEqual([{ address: at(730, 1), sent: "9" }]);
-    expect(await write("output.source", { output: "usb-main-a", side: "left" }, "monitor-1-left")).toEqual({
-      outcome: "accepted",
-      calls: [{ address: at(732, 0), sent: "336" }],
-    });
-    expect((await write("output.source", { output: "usb-sub", side: "right" }, "monitor-2-right", "URX22")).calls).toEqual([{ address: at(735, 1), sent: "339" }]);
-    expect(await write("bus.source", { bus: "monitor-2", side: "right" }, "channel-5-right")).toEqual({
-      outcome: "accepted",
-      calls: [{ address: at(720, 1), sent: "5" }],
-    });
+    expect(await write("output.source-pair", { output: "main" }, "channel-1-2")).toEqual({ outcome: "accepted", calls: both([730, 730], [0, 1], "0", "1") });
+    expect((await write("output.source-pair", { output: "line" }, "channel-11")).calls).toEqual(both([731, 731], [0, 1], "10", "11"));
+    expect((await write("output.source-pair", { output: "main" }, "channel-9", "URX22")).calls).toEqual(both([730, 730], [0, 1], "8", "9"));
+    expect(await write("output.source-pair", { output: "usb-main-a" }, "monitor-1")).toEqual({ outcome: "accepted", calls: both([732, 732], [0, 1], "336", "337") });
+    expect((await write("output.source-pair", { output: "usb-sub" }, "monitor-2", "URX22")).calls).toEqual(both([735, 735], [0, 1], "338", "339"));
+    expect(await write("bus.source-pair", { bus: "monitor-2" }, "channel-5")).toEqual({ outcome: "accepted", calls: both([719, 720], [1, 1], "4", "5") });
     // A STREAMING lane and the other MONITOR's lane at a MONITOR: the unit takes and holds each, written plain.
-    expect(await write("bus.source", { bus: "monitor-1", side: "left" }, "stream-left")).toEqual({
-      outcome: "accepted",
-      calls: [{ address: at(719, 0), sent: "258" }],
-    });
-    expect((await write("bus.source", { bus: "monitor-1", side: "right" }, "monitor-2-right")).calls).toEqual([{ address: at(720, 0), sent: "339" }]);
-    expect((await write("bus.source", { bus: "monitor-2", side: "left" }, "monitor-1-right")).calls).toEqual([{ address: at(719, 1), sent: "337" }]);
-    expect((await write("bus.source", { bus: "monitor-2", side: "right" }, "stream-right", "URX22")).calls).toEqual([{ address: at(720, 1), sent: "259" }]);
-    expect(await write("bus.source", { bus: "stream", side: "left" }, "stereo-left")).toEqual({
-      outcome: "accepted",
-      calls: [{ address: at(705, 0), sent: "2147483904" }],
-    });
-    expect((await write("bus.source", { bus: "stream", side: "right" }, "mix-2-right")).calls).toEqual([{ address: at(706, 0), sent: "2147483939" }]);
+    expect(await write("bus.source-pair", { bus: "monitor-1" }, "stream")).toEqual({ outcome: "accepted", calls: both([719, 720], [0, 0], "258", "259") });
+    expect((await write("bus.source-pair", { bus: "monitor-1" }, "monitor-2")).calls).toEqual(both([719, 720], [0, 0], "338", "339"));
+    expect((await write("bus.source-pair", { bus: "monitor-2" }, "monitor-1")).calls).toEqual(both([719, 720], [1, 1], "336", "337"));
+    expect((await write("bus.source-pair", { bus: "monitor-2" }, "stream", "URX22")).calls).toEqual(both([719, 720], [1, 1], "258", "259"));
+    expect(await write("bus.source-pair", { bus: "stream" }, "stereo")).toEqual({ outcome: "accepted", calls: both([705, 706], [0, 0], "2147483904", "2147483905") });
+    expect((await write("bus.source-pair", { bus: "stream" }, "mix-2")).calls).toEqual(both([705, 706], [0, 0], "2147483938", "2147483939"));
     for (const [id, target, value, model, code] of [
-      ["output.source", { output: "usb-main-a", side: "left" }, "channel-11-left", "URX22", "unsupported_operation"],
-      ["output.source", { output: "main", side: "left" }, "channel-11-left", "URX22", "unsupported_operation"],
+      ["output.source-pair", { output: "usb-main-a" }, "channel-11", "URX22", "unsupported_operation"],
+      ["output.source-pair", { output: "main" }, "channel-11", "URX22", "unsupported_operation"],
       // A MONITOR's own lanes: its output back into itself.
-      ["bus.source", { bus: "monitor-1", side: "left" }, "monitor-1-left", "URX44", "unsupported_operation"],
-      ["bus.source", { bus: "monitor-1", side: "right" }, "monitor-1-right", "URX22", "unsupported_operation"],
-      ["bus.source", { bus: "monitor-2", side: "left" }, "monitor-2-right", "URX44V", "unsupported_operation"],
-      ["output.source", { output: "line", side: "left" }, "stereo-left", "URX22", "unsupported_operation"],
-      ["bus.source", { bus: "stream", side: "left" }, "none", "URX44", "unsupported_operation"],
-      ["bus.source", { bus: "stream", side: "left" }, "channel-1", "URX44", "unsupported_operation"],
-      ["bus.source", { bus: "stream", side: "left" }, "stream-left", "URX44", "unsupported_operation"],
-      ["bus.source", { bus: "mix-1", side: "left" }, "stereo-left", "URX44", "unsupported_operation"],
-      ["output.source", { output: "main", side: "left" }, "stereo", "URX44", "invalid_input"],
-      ["output.source", { output: "main", side: "left" }, "channel-6", "URX44", "invalid_input"],
-      ["output.source", { output: "phones", side: "left" }, "stereo-left", "URX44", "invalid_input"],
+      ["bus.source-pair", { bus: "monitor-1" }, "monitor-1", "URX44", "unsupported_operation"],
+      ["bus.source-pair", { bus: "monitor-1" }, "monitor-1", "URX22", "unsupported_operation"],
+      ["bus.source-pair", { bus: "monitor-2" }, "monitor-2", "URX44V", "unsupported_operation"],
+      ["output.source-pair", { output: "line" }, "stereo", "URX22", "unsupported_operation"],
+      ["bus.source-pair", { bus: "stream" }, "none", "URX44", "unsupported_operation"],
+      ["bus.source-pair", { bus: "stream" }, "channel-1", "URX44", "unsupported_operation"],
+      ["bus.source-pair", { bus: "stream" }, "stream", "URX44", "unsupported_operation"],
+      ["bus.source-pair", { bus: "mix-1" }, "stereo", "URX44", "unsupported_operation"],
+      ["output.source-pair", { output: "main" }, "stereo-left", "URX44", "invalid_input"],
+      ["output.source-pair", { output: "main" }, "channel-6", "URX44", "invalid_input"],
+      ["output.source-pair", { output: "phones" }, "stereo", "URX44", "invalid_input"],
+      ["output.source-pair", { output: "main", side: "left" }, "stereo", "URX44", "invalid_input"],
+      ["output.source-pair", { output: "main", channel: 1 }, "stereo", "URX44", "invalid_input"],
+      // Each side alone is read only; a target its read refuses is still refused as invalid.
+      ["output.source", { output: "main", side: "left" }, "stereo-left", "URX44", "unsupported_operation"],
+      ["output.source", { output: "usb-sub", side: "right" }, "none", "URX22", "unsupported_operation"],
+      ["bus.source", { bus: "stream", side: "left" }, "stereo-left", "URX44", "unsupported_operation"],
+      ["bus.source", { bus: "monitor-2", side: "right" }, "channel-5-right", "URX44", "unsupported_operation"],
       ["output.source", { output: "main" }, "stereo-left", "URX44", "invalid_input"],
-      ["output.source", { output: "main", side: "left", channel: 1 }, "stereo-left", "URX44", "invalid_input"],
     ] as const) {
       const result = await write(id, target, value, model);
       expect(result, `${id} ${JSON.stringify(target)} ${value} ${model}`).toEqual({ outcome: code, calls: [] });

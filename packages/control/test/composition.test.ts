@@ -25,6 +25,7 @@ import { FakeTransport } from "./fake-transport.js";
 const models: Model[] = ["URX22", "URX44", "URX44V"];
 const CANDIDATES = [0, 1, 2, 3, 4, 6, 24, 50, 57, 60, 92, 93, 100, 200, 256, 288, 512, 768, 1024, 1792, 32768, 4294967295, -600, -1000, -5400, 48000];
 type Locate = (model: string, target: object) => { at: { paramId: number; x: string; y: string }; text: boolean; decode: (raw: string) => unknown };
+type LocateAll = (model: string, target: object) => { at: readonly { paramId: number; x: string; y: string }[]; text: boolean; decode: (raws: readonly string[]) => unknown };
 
 /** A complete CURRENT chunk for `model`: a decodable stored value at every included setting's address. */
 function synthesize(model: Model, overrides: Record<string, number | string> = {}): UrxfFile {
@@ -39,6 +40,20 @@ function synthesize(model: Model, overrides: Record<string, number | string> = {
       if (setting === "bus.fx.parameter" || setting === "bus.geq.gain") continue;
       const rule = (settingDefinitions as Record<string, SettingDefinitionBase>)[setting]?.rule;
       const locate = (settingHandlers as unknown as Record<string, { locate?: Locate }>)[setting]?.locate;
+      const locateAll = (settingHandlers as unknown as Record<string, { locateAll?: LocateAll }>)[setting]?.locateAll;
+      if (rule !== undefined && locate === undefined && locateAll !== undefined) {
+        // A source pair: both halves' raws, one lane on both or a lane and the next, forming a pair the setting writes.
+        for (const target of targetsOf(rule, model)) {
+          const { at, decode } = locateAll(model, target);
+          const raws = CANDIDATES.flatMap((raw) => [[raw, raw], [raw, raw + 1]]).find((each) => {
+            const read = decode(each.map((raw) => `${raw}`));
+            return read !== undefined && refusalOf(() => validateSetting(model, ...([setting, target, read] as unknown as WriteArgs))) === null;
+          });
+          if (raws === undefined) throw new Error(`no stored values decode for ${setting} ${JSON.stringify(target)}`);
+          at.forEach((each, index) => put(each.paramId, Number(each.x), Number(each.y), raws[index] as number));
+        }
+        continue;
+      }
       if (rule === undefined || locate === undefined) continue;
       for (const target of targetsOf(rule, model)) {
         const { at, text, decode } = locate(model, target);
@@ -102,6 +117,16 @@ function synthesize(model: Model, overrides: Record<string, number | string> = {
 
 const key = (setting: string, target: object) => `${setting} ${JSON.stringify(target)}`;
 
+/** The refusal `run` throws, or null. */
+function refusalOf(run: () => unknown): string | null {
+  try {
+    run();
+    return null;
+  } catch (error) {
+    return operationFailureOf(error)?.code ?? "thrown";
+  }
+}
+
 describe("the target enumeration (K36)", () => {
   it("is public from ./operations, every target in canonical order, the channels by C12 number", () => {
     expect(operations.targetsOf).toBe(targetsOf);
@@ -128,8 +153,8 @@ describe("the K36 order and the settings the unit drives, public from ./operatio
   });
 
   it("order any of the plan's writes as the plan does, whichever others are given and in whatever order (K36)", () => {
-    // A target's kind as K36 ranks it: a send route, a jack, a channel, a source, a bus, an output, a track.
-    const kindOf = (target: object) => ["destination", "input", "channel", "source", "bus", "output", "track"].find((name) => name in target) ?? "device";
+    // A target's kind as K36 ranks it: a send route, a jack, a channel, a source, a bus, an output, a track or track pair.
+    const kindOf = (target: object) => ["destination", "input", "channel", "source", "bus", "output", "track", "pair"].find((name) => name in target) ?? "device";
     for (const model of models) {
       const steps = planCurrent(synthesize(model), model).steps;
       // Each setting's last write, and each pair of them in one phase whose targets are of different kinds.
@@ -338,7 +363,8 @@ describe("CURRENT composition (K36, F18)", () => {
 
   it("leave out under the Scene only scope what a device scene does not store, as scope exclusions, and nothing else (K36-7)", async () => {
     // The scene boundary since System 1.5, written out here apart from the implementation's table: MONITOR 1/2,
-    // the PHONES levels, the oscillator, the STREAMING delay's frame rate, the CUE Mode and the recorder sources.
+    // the PHONES levels, the oscillator, the STREAMING delay's frame rate, the CUE Mode and the recorder sources,
+    // each source as the pair the import writes.
     const outsideScene = (model: Model): string[] => {
       const of = (setting: string, keep: (target: Record<string, unknown>) => boolean = () => true) =>
         (targetsOf((settingDefinitions as Record<string, SettingDefinitionBase>)[setting]?.rule as never, model) as Record<string, unknown>[])
@@ -346,30 +372,30 @@ describe("CURRENT composition (K36, F18)", () => {
           .map((target) => key(setting as SettingId, target));
       const monitor = (target: Record<string, unknown>) => `${target.bus}`.startsWith("monitor-");
       return [
-        ...["bus.on", "bus.fader", "bus.source", "bus.mono", "bus.cue-interrupt"].flatMap((setting) => of(setting, monitor)),
+        ...["bus.on", "bus.fader", "bus.source-pair", "bus.mono", "bus.cue-interrupt"].flatMap((setting) => of(setting, monitor)),
         ...of("output.level", (target) => `${target.output}`.startsWith("phones-")),
         ...["oscillator.mode", "oscillator.frequency", "oscillator.level", "oscillator.burst-width", "oscillator.burst-interval", "oscillator.assign"].flatMap((setting) => of(setting)),
         ...of("bus.delay.frame-rate"),
         ...of("cue.mode"),
-        ...(model === "URX22" ? [] : of("recorder.source")),
+        ...(model === "URX22" ? [] : of("recorder.source-pair")),
       ];
     };
     for (const model of models) {
-      // MONITOR 1/2's sources at a STEREO lane, which their write takes, so the whole import writes them.
+      // MONITOR 1/2's sources at STEREO, which their write takes, so the whole import writes them.
+      const accepted = { kind: "success", value: null, evidence: { state: "accepted" } };
       const lanes: Record<string, number> = {};
       for (const [y, bus] of [[0, "monitor-1"], [1, "monitor-2"]] as const) {
-        for (const [paramId, side] of [[719, "left"], [720, "right"]] as const) {
-          const unit = new FakeTransport().script("setNumeric", { kind: "success", value: null, evidence: { state: "accepted" } });
-          await writeSetting(new OperationContext(unit, model), ...(["bus.source", { bus, side }, `stereo-${side}`] as unknown as WriteArgs));
-          lanes[`${paramId}:${y}`] = Number(unit.calls[0]?.value);
-        }
+        const unit = new FakeTransport().script("setNumeric", accepted, accepted);
+        await writeSetting(new OperationContext(unit, model), ...(["bus.source-pair", { bus }, "stereo"] as unknown as WriteArgs));
+        lanes[`719:${y}`] = Number(unit.calls[0]?.value);
+        lanes[`720:${y}`] = Number(unit.calls[1]?.value);
       }
       const file = synthesize(model, lanes);
       const all = planCurrent(file, model);
       const scene = planCurrent(file, model, PLAN_ITEM_LIMIT, "scene");
       const expected = new Set(outsideScene(model));
       const keyOf = (entry: { setting: SettingId; target: object }) => key(entry.setting, entry.target);
-      expect(all.steps.filter((step) => step.setting === "bus.source" && expected.has(keyOf(step))).length, model).toBe(4);
+      expect(all.steps.filter((step) => step.setting === "bus.source-pair" && expected.has(keyOf(step))).map((step) => step.requested), model).toEqual(["stereo", "stereo"]);
       // Every other step stays, with its value, in order; none outside the scene is a step.
       expect(scene.steps, model).toEqual(all.steps.filter((step) => !expected.has(keyOf(step))));
       // Each target outside the scene is one excluded_by_scope omission, whatever the whole import made of it.
@@ -377,22 +403,22 @@ describe("CURRENT composition (K36, F18)", () => {
         expect(scene.omissions.filter((o) => keyOf(o) === target).map((o) => o.reason), `${model} ${target}`).toEqual(["excluded_by_scope"]);
       }
       // The exported table names those addresses, the oscillator's On, the rate and Track Count, and no other.
-      const paramIds = new Set([...expected].map((entry) => {
+      const paramIds = new Set([...expected].flatMap((entry) => {
         const [setting, target] = [entry.slice(0, entry.indexOf(" ")), JSON.parse(entry.slice(entry.indexOf(" ") + 1)) as object];
-        return ((settingHandlers as unknown as Record<string, { locate: Locate }>)[setting]?.locate(model, target) as { at: { paramId: number } }).at.paramId;
+        const handler = (settingHandlers as unknown as Record<string, { locate?: Locate; locateAll?: LocateAll }>)[setting];
+        return handler?.locate === undefined ? (handler?.locateAll?.(model, target).at ?? []).map((at) => at.paramId) : [handler.locate(model, target).at.paramId];
       }));
       for (const extra of [710, 766, 839, ...(model === "URX22" ? [736] : [])]) paramIds.add(extra);
       expect([...SCENE_EXTERNAL].sort((a, b) => a - b), model).toEqual([...paramIds].sort((a, b) => a - b));
       // Ahead of every other reason: MONITOR's sources at the MONITOR's own lanes, which their write does not take, and a
       // file with no CUE Mode row are other omissions in the whole import and scope exclusions in the scene. A lane's raw
-      // is what a write of it to the other MONITOR sends, since that write takes it.
+      // is what a write of the MONITOR to the other MONITOR sends, since that write takes it.
       const ownLanes: Record<string, number> = {};
       for (const [y, bus, other] of [[0, "monitor-1", "monitor-2"], [1, "monitor-2", "monitor-1"]] as const) {
-        for (const [paramId, side] of [[719, "left"], [720, "right"]] as const) {
-          const unit = new FakeTransport().script("setNumeric", { kind: "success", value: null, evidence: { state: "accepted" } });
-          await writeSetting(new OperationContext(unit, model), ...(["bus.source", { bus: other, side }, `${bus}-${side}`] as unknown as WriteArgs));
-          ownLanes[`${paramId}:${y}`] = Number(unit.calls[0]?.value);
-        }
+        const unit = new FakeTransport().script("setNumeric", accepted, accepted);
+        await writeSetting(new OperationContext(unit, model), ...(["bus.source-pair", { bus: other }, bus] as unknown as WriteArgs));
+        ownLanes[`719:${y}`] = Number(unit.calls[0]?.value);
+        ownLanes[`720:${y}`] = Number(unit.calls[1]?.value);
       }
       const cue = ((settingHandlers as unknown as Record<string, { locate: Locate }>)["cue.mode"]?.locate(model, {}) as { at: { paramId: number; x: string } }).at;
       const plain = synthesize(model, ownLanes);
@@ -400,12 +426,12 @@ describe("CURRENT composition (K36, F18)", () => {
       const current = { ...plain.current, params };
       const older: UrxfFile = { ...plain, current, chunks: [current] };
       const monitorSources = (entries: readonly { setting: SettingId; target: object; reason?: string }[]) =>
-        entries.filter((e) => e.setting === "bus.source" && `${(e.target as { bus: string }).bus}`.startsWith("monitor-")).map((e) => e.reason);
+        entries.filter((e) => e.setting === "bus.source-pair" && `${(e.target as { bus: string }).bus}`.startsWith("monitor-")).map((e) => e.reason);
       const cueMode = (entries: readonly { setting: SettingId; reason?: string }[]) => entries.filter((e) => e.setting === "cue.mode").map((e) => e.reason);
       const wholeOlder = planCurrent(older, model);
       const sceneOlder = planCurrent(older, model, PLAN_ITEM_LIMIT, "scene");
-      expect([monitorSources(wholeOlder.omissions), cueMode(wholeOlder.omissions)], model).toEqual([Array(4).fill("not_writable"), ["absent_from_file"]]);
-      expect([monitorSources(sceneOlder.omissions), cueMode(sceneOlder.omissions)], model).toEqual([Array(4).fill("excluded_by_scope"), ["excluded_by_scope"]]);
+      expect([monitorSources(wholeOlder.omissions), cueMode(wholeOlder.omissions)], model).toEqual([Array(2).fill("not_writable"), ["absent_from_file"]]);
+      expect([monitorSources(sceneOlder.omissions), cueMode(sceneOlder.omissions)], model).toEqual([Array(2).fill("excluded_by_scope"), ["excluded_by_scope"]]);
       // A STEREO master and STREAMING's delay time are in the scene.
       expect(scene.steps.some((s) => s.setting === "bus.on" && (s.target as { bus: string }).bus === "stereo"), model).toBe(true);
       expect(scene.steps.some((s) => s.setting === "bus.delay.time"), model).toBe(true);
@@ -2193,6 +2219,89 @@ describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
     const plain = new Plain();
     expect((await run(plain, stereo)).error).toBeNull();
     expect(importSubscription(plain)).toEqual([766]);
+  });
+
+  it("write the source pair a file's two halves form as one step of both halves, and omit two that form none as outside the write range (K36-5)", async () => {
+    for (const model of models) {
+      const recorder = model !== "URX22";
+      // MAIN at MIX 1's two lanes, USB SUB at STEREO's left and MIX 1's right; track pair 2 at CH1 then CH2, pair 3 at CH2 then CH1.
+      const overrides: Record<string, number> = { "730:0": 288, "730:1": 289, "735:0": 256, "735:1": 289, ...(recorder ? { "736:2": 0, "736:3": 1, "736:4": 1, "736:5": 0 } : {}) };
+      const plan = planCurrent(synthesize(model, overrides), model);
+      const stepsAt = (setting: SettingId, target: object) => plan.steps.filter((s) => key(s.setting, s.target) === key(setting, target));
+      expect(stepsAt("output.source-pair", { output: "main" }).map((s) => [s.phase, s.component, s.requested, s.planned]), model).toEqual([[2, null, "mix-1", "mix-1"]]);
+      expect(stepsAt("output.source-pair", { output: "usb-sub" }), model).toEqual([]);
+      expect(plan.omissions.filter((o) => o.setting === "output.source-pair"), model).toEqual([{ setting: "output.source-pair", target: { output: "usb-sub" }, component: null, reason: "outside_write_range" }]);
+      if (recorder) {
+        expect(stepsAt("recorder.source-pair", { pair: 2 }).map((s) => s.requested), model).toEqual(["channel-1-2"]);
+        expect(plan.omissions.filter((o) => o.setting === "recorder.source-pair"), model).toEqual([{ setting: "recorder.source-pair", target: { pair: 3 }, component: null, reason: "outside_write_range" }]);
+      }
+      // No side is written alone: each is a not_writable omission at every target it has.
+      for (const [setting, count] of [
+        ["output.source", (model === "URX22" ? 5 : 6) * 2],
+        ["bus.source", 6],
+        ["recorder.source", recorder ? 16 : 0],
+      ] as const) {
+        expect(plan.steps.filter((s) => s.setting === setting), `${model} ${setting}`).toEqual([]);
+        expect(plan.omissions.filter((o) => o.setting === setting).map((o) => o.reason), `${model} ${setting}`).toEqual(Array(count).fill("not_writable"));
+      }
+      // Phase 2: the channel sources, then the outputs' pairs, STREAMING's and the MONITORs', then the track pairs.
+      const phase2 = plan.steps.filter((s) => s.phase === 2 && s.setting !== "channel.source").map((s) => JSON.stringify(s.target));
+      expect(phase2, model).toEqual([
+        ...["main", ...(model === "URX22" ? [] : ["line"]), "usb-main-a", "usb-main-b", "usb-main-c"].map((output) => JSON.stringify({ output })),
+        ...["stream", "monitor-1", "monitor-2"].map((bus) => JSON.stringify({ bus })),
+        ...(recorder ? [1, 2, 4, 5, 6, 7, 8].map((pair) => JSON.stringify({ pair })) : []),
+      ]);
+      // A split file value refuses nothing else: the pair the file names at MAIN is sent, both halves in order, the left
+      // kept when the right is rejected, each half's outcome on the step.
+      const main = { ...plan, steps: stepsAt("output.source-pair", { output: "main" }), omissions: [] };
+      class Unit extends FakeTransport {
+        refuse = false;
+        override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
+          const value = ({ 895: "0", 766: "48000" } as Record<number, string>)[address.paramId] ?? "0";
+          this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
+          return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
+        }
+        override setNumeric(address: { paramId: number; x: string; y: string }, value: string, request: Parameters<FakeTransport["setNumeric"]>[2]): Promise<unknown> {
+          this.calls.push({ method: "setNumeric", address: address as never, value: value as never, ticket: request.requestTicket });
+          return Promise.resolve(
+            this.refuse && address.y === "1"
+              ? { kind: "failure", failure: { kind: "cause", code: "device_rejected", phase: "response" }, evidence: { state: "rejected", responseCode: "9" } }
+              : { kind: "success", value: null, evidence: { state: "accepted" } },
+          );
+        }
+      }
+      const writes = (unit: Unit) => unit.calls.filter((c) => c.method.startsWith("set")).map((c) => `${c.address.paramId}:${c.address.y} ${c.value}`);
+      for (const [dryRun, refuse] of [
+        [false, false],
+        [false, true],
+        [true, false],
+      ] as const) {
+        const label = `${model} dry ${dryRun} refuse ${refuse}`;
+        const unit = new Unit();
+        unit.refuse = refuse;
+        const context = new OperationContext(unit, model);
+        const guard = await ConsoleLockGuard.open(context);
+        const result = await applyCurrent(context, main, { guard, dryRun });
+        await guard.release();
+        const [step] = result.steps;
+        const halves = (outcomes: [string, string], responseCode?: string) => [
+          { component: "left", requested: "mix-1-left", planned: "mix-1-left", outcome: outcomes[0] },
+          { component: "right", requested: "mix-1-right", planned: "mix-1-right", outcome: outcomes[1], ...(responseCode === undefined ? {} : { responseCode }) },
+        ];
+        if (dryRun) {
+          expect(writes(unit), label).toEqual([]);
+          expect(step, label).toEqual({ ...main.steps[0], outcome: "not_sent", error: null, unverified: [], steps: halves(["not_sent", "not_sent"]) });
+        } else if (refuse) {
+          expect([result.error, result.reached], label).toEqual(["device_rejected", 1]);
+          expect(writes(unit), label).toEqual(["730:0 288", "730:1 289"]);
+          expect(step, label).toEqual({ ...main.steps[0], outcome: "rejected", error: "device_rejected", unverified: [], steps: halves(["accepted", "rejected"], "9") });
+        } else {
+          expect(result.error, label).toBeNull();
+          expect(writes(unit), label).toEqual(["730:0 288", "730:1 289"]);
+          expect(step, label).toEqual({ ...main.steps[0], outcome: "accepted", error: null, unverified: [], steps: halves(["accepted", "accepted"]) });
+        }
+      }
+    }
   });
 
   it("write a MIX name or color as its two instance steps, each alone, keeping the first when the second fails (O11)", async () => {

@@ -135,10 +135,12 @@ import {
   busDelayTime,
   busMono,
   busSource,
+  busSourcePair,
   channelCue,
   cueMode,
   outputLevel,
   outputSource,
+  outputSourcePair,
 } from "./output-routing.js";
 import {
   oscillatorAssign,
@@ -167,7 +169,7 @@ import {
 } from "./device.js";
 import { integrationActive, integrationPostFaderSource, knobBank, panelSendsTarget, panelStereoSelection } from "./integration-panel.js";
 import { knobAssignment } from "./knob.js";
-import { recorderCardPresent, recorderSource, recorderState, recorderTrackCount, sceneCurrent, sceneCursor } from "./scene-recorder.js";
+import { recorderCardPresent, recorderSource, recorderSourcePair, recorderState, recorderTrackCount, sceneCurrent, sceneCursor } from "./scene-recorder.js";
 import { canonicalRequest, type DecimalValue } from "../catalog/decimal.js";
 import type { AffectedConditions, DryRunPlan, Reading, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
 
@@ -192,6 +194,13 @@ export interface ReadHandler<K extends SettingId> {
   check?(model: string, target: Target<K>): void;
   /** The read address and decoder without traffic, for a stored value; absent for a setting a file value cannot stand for. */
   locate?(model: string, target: Target<K>): { at: ParameterAddress; text: boolean; decode: (raw: string) => Value<K> | undefined };
+  /**
+   * The read addresses of a composite read, in its order, and the decoding
+   * of the values stored there, without traffic, for a stored value set (a
+   * source pair's two halves in a settings file); absent where `locate`
+   * stands, or no file value does.
+   */
+  locateAll?(model: string, target: Target<K>): { at: readonly ParameterAddress[]; text: boolean; decode: (raws: readonly string[]) => Value<K> | undefined };
   /**
    * The decoding of a stored value as a notification of the address the
    * read reads carries it, without traffic, for every setting with
@@ -357,6 +366,8 @@ export const settingHandlers: SettingHandlers = {
   "bus.delay.frame-rate": busDelayFrameRate,
   "output.source": outputSource,
   "bus.source": busSource,
+  "output.source-pair": outputSourcePair,
+  "bus.source-pair": busSourcePair,
   "bus.mono": busMono,
   "bus.cue-interrupt": busCueInterrupt,
   "output.level": outputLevel,
@@ -399,6 +410,7 @@ export const settingHandlers: SettingHandlers = {
   "recorder.card-present": recorderCardPresent,
   "recorder.track-count": recorderTrackCount,
   "recorder.source": recorderSource,
+  "recorder.source-pair": recorderSourcePair,
 };
 
 function unknownId(): Promise<never> {
@@ -545,8 +557,8 @@ export function writeSettingComponent<A extends WriteArgs | DecimalWriteArgs>(
  * after the write's own static target checks, which refuse as the write
  * would (a known target whose write is not bound is unsupported); no
  * traffic: the setting's one address, an effect parameter's engine or FX
- * array slot, or a knob assignment's three components. A setting without a
- * write is unsupported.
+ * array slot, a knob assignment's three components, or a source pair's two
+ * halves, left first. A setting without a write is unsupported.
  */
 export function writeAddressesOf(model: string, id: SettingId, target: unknown): readonly ParameterAddress[] {
   const handler = writeHandler(id as WritableSettingId, model, target) as unknown as WriteHandler<SettingId>;
@@ -594,8 +606,9 @@ export function writeStoredValues(context: OperationContext, id: SettingId, targ
  * preset index; another setting decodes only the kind its read takes. An
  * effect parameter decodes as the effect the target names, and a REV-X time
  * by the Room Size `held` gives. Undefined where the setting has no such
- * decoding (a knob assignment, whose read is three strings) or a value it
- * depends on is not known; a target the read refuses is refused alike.
+ * decoding (a knob assignment, whose read is three strings, or a source
+ * pair, whose read is two halves) or a value it depends on is not known; a
+ * target the read refuses is refused alike.
  */
 export function storedValueDecoder(model: string, id: SettingId, target: unknown, held: HeldValue = () => undefined): ((stored: StoredValue) => unknown) | undefined {
   if (!Object.hasOwn(settingDefinitions, id)) {
@@ -675,21 +688,25 @@ export function dryRunSettingAfter<A extends WriteArgs | DecimalWriteArgs>(
 /**
  * The value `id` has in a settings file's chunk for `target` on `model`,
  * decoded with the same codec as a device read (F18): the stored value at
- * the setting's address (an x axis flattened onto the ID). A missing value,
- * a stored type unlike the setting's, or a value the codec refuses is
- * `invalid_input`: nothing is defaulted or taken from elsewhere.
+ * the setting's address (an x axis flattened onto the ID), or for a source
+ * pair the values at both halves' addresses, decoded together as its read
+ * decodes them. A missing value, a stored type unlike the setting's, or a
+ * value the codec refuses is `invalid_input`: nothing is defaulted or taken
+ * from elsewhere.
  */
 export function decodeFileSetting<A extends ReadArgs>(chunk: UrxfChunk, model: string, ...[id, target]: A): Value<A[0]> {
   if (!Object.hasOwn(settingDefinitions, id)) {
     throw new OperationFailureError({ code: "invalid_input", phase: "preparation", progress: null });
   }
   const handler = settingHandlers[id] as unknown as ReadHandler<A[0]>;
-  if (handler.locate === undefined) {
+  const one = handler.locate?.(model, target as Target<A[0]>);
+  const located =
+    one === undefined ? handler.locateAll?.(model, target as Target<A[0]>) : { at: [one.at], text: one.text, decode: ([raw]: readonly string[]) => one.decode(raw as string) };
+  if (located === undefined) {
     throw new OperationFailureError({ code: "unsupported_operation", phase: "preparation", progress: null });
   }
-  const { at, text, decode } = handler.locate(model, target as Target<A[0]>);
-  const stored = urxfValue(chunk, at.paramId, Number(at.x), Number(at.y));
-  const value = typeof stored === (text ? "string" : "number") ? decode(`${stored as string | number}`) : undefined;
+  const stored = located.at.map((at) => urxfValue(chunk, at.paramId, Number(at.x), Number(at.y)));
+  const value = stored.every((each) => typeof each === (located.text ? "string" : "number")) ? located.decode(stored.map((each) => `${each as string | number}`)) : undefined;
   if (value === undefined) {
     throw new OperationFailureError({ code: "invalid_input", phase: "preparation", progress: null });
   }

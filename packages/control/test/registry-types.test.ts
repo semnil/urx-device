@@ -98,6 +98,21 @@ describe("registry argument types", () => {
       const mixed = "input.gain" as "input.gain" | "channel.fader";
       // @ts-expect-error a selector uncorrelated with the target
       void readSetting(context, mixed, { channel: 1 });
+      // A source is written as a pair of both halves; each side is read alone.
+      void writeSetting(context, "output.source-pair", { output: "main" }, "stereo");
+      void writeSetting(context, "bus.source-pair", { bus: "stream" }, "mix-1");
+      void writeSetting(context, "recorder.source-pair", { pair: 1 }, "channel-1-2");
+      void readSetting(context, "output.source", { output: "main", side: "left" });
+      // @ts-expect-error a side's source is read only
+      void writeSetting(context, "output.source", { output: "main", side: "left" }, "stereo-left");
+      // @ts-expect-error a track's source is read only
+      void writeSetting(context, "recorder.source", { track: 1 }, "channel-1");
+      // @ts-expect-error a source pair takes no side
+      void writeSetting(context, "output.source-pair", { output: "main", side: "left" }, "stereo");
+      // @ts-expect-error a bus without a source pair
+      void readSetting(context, "bus.source-pair", { bus: "mix-1" });
+      // @ts-expect-error a track pair, not a track
+      void readSetting(context, "recorder.source-pair", { track: 1 });
     };
     expect(typeof checks).toBe("function");
   });

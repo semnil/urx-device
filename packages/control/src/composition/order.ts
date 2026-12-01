@@ -24,9 +24,13 @@ function phaseOf(setting: string): { phase: number; place: number } {
   return { phase: Number.POSITIVE_INFINITY, place: 0 };
 }
 
-/** A target's kind and its position in the kind's canonical order (K36): a jack, a channel, a send route, a source, a bus, an output, a track. */
+/**
+ * A target's kind and its position in the kind's canonical order (K36): a
+ * jack, a channel, a send route, a source, a bus, an output, a track, or a
+ * track pair at its first track.
+ */
 function entityOf(target: object): { kind: string; position: number } {
-  const own = target as { input?: number; channel?: number; source?: string; destination?: string; bus?: string; output?: string; track?: number };
+  const own = target as { input?: number; channel?: number; source?: string; destination?: string; bus?: string; output?: string; track?: number; pair?: number };
   if (own.destination !== undefined) {
     // Sources by C12 number, then FX 1/2; destinations MIX 1/2, FX 1/2 within each (targetsOf).
     const source = own.source?.startsWith("channel-") === true ? Number(own.source.slice(8)) : 1000 + ["fx-1", "fx-2"].indexOf(own.source ?? "");
@@ -38,6 +42,7 @@ function entityOf(target: object): { kind: string; position: number } {
   if (own.bus !== undefined) return { kind: "bus", position: (BUS_TOKENS as readonly string[]).indexOf(own.bus) };
   if (own.output !== undefined) return { kind: "output", position: (OUTPUT_TOKENS as readonly string[]).indexOf(own.output) };
   if (own.track !== undefined) return { kind: "track", position: own.track };
+  if (own.pair !== undefined) return { kind: "track", position: 2 * own.pair - 1 };
   return { kind: "device", position: 0 };
 }
 
@@ -50,6 +55,8 @@ function kindOfSetting(setting: string): string {
     case "send":
     case "track":
       return syntax;
+    case "track-pair":
+      return "track";
     case "channel":
     case "channel-band":
     case "channel-side":
@@ -57,12 +64,14 @@ function kindOfSetting(setting: string): string {
       return "channel";
     case "bus":
     case "bus-side":
+    case "bus-pair":
     case "bus-band":
     case "bus-side-band":
     case "fx-parameter":
       return "bus";
     case "output":
     case "output-side":
+    case "output-pair":
       return "output";
     case "insert-parameter":
       return setting.startsWith("bus.") ? "bus" : "channel";
@@ -98,8 +107,8 @@ const LISTENING_PHASE = 8;
  * phase's settings, whichever of them `items` holds; targets of a kind as
  * the catalog orders them: channels by C12 number,
  * buses STEREO, MIX 1/2, FX 1/2, STREAMING, MONITOR 1/2, outputs in their
- * published order, jacks and tracks ascending), each target's settings in
- * the phase's order. Phase 6 is the exception: every Insert-FX type, then
+ * published order, jacks, tracks and track pairs ascending), each target's
+ * settings in the phase's order. Phase 6 is the exception: every Insert-FX type, then
  * the engines' values, then every On. Within a bus in phase 5, the sided
  * GEQ settings go left, then right, after the bus's other settings (F18-G).
  * Within a jack in phase 3, the phantom and HI-Z switches go Off requests

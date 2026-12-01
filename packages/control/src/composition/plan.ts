@@ -111,16 +111,18 @@ const SINCE_1_5: ReadonlySet<SettingId> = new Set<SettingId>(["cue.mode", "bus.g
 /**
  * Settings whose read takes values the write does not: a file value outside
  * the write's range is an `outside_write_range` omission, not a refusal
- * (K36-5: the HPF frequency outside 40…120 Hz).
+ * (K36-5: the HPF frequency outside 40…120 Hz; a source pair whose two
+ * halves form no pair, `split`).
  */
-const READ_WIDER: ReadonlySet<SettingId> = new Set<SettingId>(["channel.hpf.frequency"]);
+const READ_WIDER: ReadonlySet<SettingId> = new Set<SettingId>(["channel.hpf.frequency", "output.source-pair", "bus.source-pair", "recorder.source-pair"]);
 
 /**
  * Builds the plan, refusing the whole file before any write on a missing or
  * invalid value, named by its setting and target (K36-8), or an over-limit
- * plan; a setting a file before System 1.5 lacks, and an HPF frequency
- * outside the write's range, are omitted instead (K36-4, K36-5). Under the
- * `scene` scope, what a device scene does not store is a scope exclusion (K36-7).
+ * plan; a setting a file before System 1.5 lacks, an HPF frequency outside
+ * the write's range, and a source pair whose two halves form no pair, are
+ * omitted instead (K36-4, K36-5). Under the `scene` scope, what a device
+ * scene does not store is a scope exclusion (K36-7).
  */
 export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_ITEM_LIMIT, scope: CurrentScope = "all"): CurrentPlan {
   // A limit or scope the plan cannot take is refused, not read as the whole import.
@@ -141,11 +143,15 @@ export function planCurrent(file: UrxfFile, model: Model, limit: number = PLAN_I
   };
   const value = (setting: SettingId, target: object) =>
     about(setting, target, () => writeValueOf(decodeFileSetting(chunk, model, ...([setting, target] as unknown as ReadArgs))));
-  /** Whether a device scene leaves the parameter `setting` stores at `target` as it is (K36-7). */
+  /** Whether a device scene leaves the parameters `setting` stores at `target` as they are (K36-7): a source pair's both halves. */
   const sceneExternal = (setting: SettingId, target: object) => {
-    const locate = (settingHandlers[setting] as { locate?: (model: string, target: object) => { at: { paramId: number } } }).locate;
-    const at = locate?.(model, target).at;
-    return at !== undefined && SCENE_EXTERNAL.has(at.paramId);
+    const handler = settingHandlers[setting] as {
+      locate?: (model: string, target: object) => { at: { paramId: number } };
+      locateAll?: (model: string, target: object) => { at: readonly { paramId: number }[] };
+    };
+    const one = handler.locate?.(model, target).at;
+    const at = one === undefined ? (handler.locateAll?.(model, target).at ?? []) : [one];
+    return at.length > 0 && at.every((each) => SCENE_EXTERNAL.has(each.paramId));
   };
   /** Whether the file's SSMCS preset at `target` is an empty text. */
   const emptyPreset = (target: object) => {

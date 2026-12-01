@@ -28,7 +28,7 @@ async function roundTrip(id: string, target: object, raw: string, value: unknown
 }
 
 describe("MONITOR and PHONES (F08-M)", () => {
-  it("address each MONITOR field once at y m − 1, and the source at the named side", async () => {
+  it("address each MONITOR field once at y m − 1, a source side at its own address and a source pair at both", async () => {
     for (const [m, bus] of [
       [1, "monitor-1"],
       [2, "monitor-2"],
@@ -47,33 +47,40 @@ describe("MONITOR and PHONES (F08-M)", () => {
           ],
         });
       }
+      // Each side reads alone at its own address.
       for (const [side, paramId] of [
         ["left", 719],
         ["right", 720],
       ] as const) {
-        expect(await roundTrip("bus.source", { bus, side }, "289", "mix-1-left"), `${bus} ${side}`).toEqual({
-          observed: "mix-1-right",
-          calls: [
-            { address: at(paramId, m - 1), sent: undefined },
-            { address: at(paramId, m - 1), sent: "288" },
-          ],
-        });
+        const transport = new FakeTransport().script("getNumeric", read("289"));
+        expect((await readAny(new OperationContext(transport, "URX44"), "bus.source", { bus, side })).value, `${bus} ${side}`).toBe("mix-1-right");
+        expect(transport.calls.map(({ address }) => address), `${bus} ${side}`).toEqual([at(paramId, m - 1)]);
       }
+      // Both sides as one source pair, left first: read, then written.
+      const transport = new FakeTransport().script("getNumeric", read("288"), read("289")).script("setNumeric", accepted, accepted);
+      const c = new OperationContext(transport, "URX44");
+      expect((await readAny(c, "bus.source-pair", { bus })).value, bus).toBe("mix-1");
+      await writeAny(c, "bus.source-pair", { bus }, "mix-2");
+      expect(transport.calls.map(({ address, value: sent }) => ({ address, sent })), bus).toEqual([
+        { address: at(719, m - 1), sent: undefined },
+        { address: at(720, m - 1), sent: undefined },
+        { address: at(719, m - 1), sent: "290" },
+        { address: at(720, m - 1), sent: "291" },
+      ]);
     }
     expect(plan("bus.fader", { bus: "monitor-1" }, -12.345)).toBe(-12.35);
     expect(() => plan("bus.fader", { bus: "monitor-1" }, -96.5)).toThrow(/invalid_input/);
-    expect(plan("bus.source", { bus: "monitor-2", side: "left" }, "none")).toBe("none");
+    expect(plan("bus.source-pair", { bus: "monitor-2" }, "none")).toBe("none");
     // A MONITOR's own lanes: its output back into itself.
-    for (const value of ["monitor-1-left", "monitor-1-right"]) {
-      expect(() => plan("bus.source", { bus: "monitor-1", side: "left" }, value), value).toThrow(/unsupported_operation/);
-    }
+    expect(() => plan("bus.source-pair", { bus: "monitor-1" }, "monitor-1")).toThrow(/unsupported_operation/);
     // A channel, STREAMING or other-MONITOR lane: the unit takes and holds each at a MONITOR.
-    for (const value of ["channel-1", "stream-left", "monitor-2-right"]) {
-      expect(plan("bus.source", { bus: "monitor-1", side: "left" }, value), value).toBe(value);
+    for (const value of ["channel-1", "channel-1-2", "channel-5", "stream", "monitor-2"]) {
+      expect(plan("bus.source-pair", { bus: "monitor-1" }, value), value).toBe(value);
     }
-    // A readable lane outside the write list.
-    const transport = new FakeTransport().script("getNumeric", read("336"));
+    // A readable lane outside the write list, each side alone and as a pair.
+    const transport = new FakeTransport().script("getNumeric", read("336"), read("336"), read("337"));
     expect((await readAny(new OperationContext(transport, "URX44"), "bus.source", { bus: "monitor-1", side: "left" })).value).toBe("monitor-1-left");
+    expect((await readAny(new OperationContext(transport, "URX44"), "bus.source-pair", { bus: "monitor-1" })).value).toBe("monitor-1");
     // MONITOR has no balance, name or other bus capabilities; MONITOR fields take no side.
     for (const [id, target, code] of [
       ["bus.balance", { bus: "monitor-1" }, "unsupported_operation"],

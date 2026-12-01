@@ -34,11 +34,11 @@ export { INSERT_FX_BANDS, INSERT_FX_EFFECTS, INSERT_FX_PARAMETER_RULES, INSERT_F
 export { FX_RETURN_EFFECTS, FX_RETURN_RULES } from "./fx-return.js";
 export { GEQ_BANDS, OUTPUT_EQ_RULES } from "./output-eq.js";
 export { OUTPUT_PEQ_RULES } from "./output-peq.js";
-export { CUE_RULES, MONITOR_RULES, OUTPUT_SOURCE_RULES, OUTPUT_TOKENS, STREAM_DELAY_RULES } from "./output-routing.js";
+export { CUE_RULES, MONITOR_RULES, OUTPUT_SOURCE_RULES, OUTPUT_TOKENS, SOURCE_PAIRS, STREAM_DELAY_RULES } from "./output-routing.js";
 export { OSCILLATOR_RULES } from "./oscillator.js";
 export { DEVICE_RULES } from "./device.js";
 export { INTEGRATION_RULES, KNOB_RULES } from "./integration-panel.js";
-export { SCENE_RECORDER_RULES } from "./scene-recorder.js";
+export { SCENE_RECORDER_RULES, trackPairs } from "./scene-recorder.js";
 export {
   LEVEL_TAPS,
   METER_BUSES,
@@ -86,6 +86,11 @@ export type {
   BusBandSettingRule,
   OutputSideSettingRule,
   OutputSettingRule,
+  OutputPairSettingRule,
+  BusPairSettingRule,
+  TrackPairSettingRule,
+  SourcePair,
+  SourcePairRule,
   DeviceSettingRule,
   NumericSetRule,
   FlagRule,
@@ -153,6 +158,8 @@ export type {
   FxReturnType,
   BusBandTarget,
   OutputSideTarget,
+  OutputPairTarget,
+  BusPairTarget,
   OutputTarget,
   DeviceTarget,
   CueMode,
@@ -167,6 +174,7 @@ export type {
   StereoSide,
   RecorderState,
   TrackTarget,
+  TrackPairTarget,
   DeviceLanguage,
   HdmiInputChannels,
   TimeFormat,
