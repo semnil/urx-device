@@ -53,6 +53,7 @@ import type { OperationContext } from "./context.js";
 import { OperationFailureError } from "./failure.js";
 import type { AffectedConditions, CompositeStep, DryRunPlan, InsertHolderMark, Reading, UnverifiedCondition, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
 import {
+  type HeldTurn,
   address,
   modelOf,
   readDecoded,
@@ -64,6 +65,7 @@ import {
   checkedStored,
   eachComponent,
   exclusive,
+  holdsTurn,
   keyOf,
   readStored,
   stepFailure,
@@ -378,6 +380,7 @@ export function readOnly<
     writeStored?: unknown;
     writeComponents?: unknown;
     writeComponent?: unknown;
+    writeComponentHeld?: unknown;
   },
 >(handler: H) {
   const {
@@ -391,6 +394,7 @@ export function readOnly<
     writeStored: _writeStored,
     writeComponents: _writeComponents,
     writeComponent: _writeComponent,
+    writeComponentHeld: _writeComponentHeld,
     ...rest
   } = handler;
   return rest;
@@ -590,9 +594,19 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
     writeComponent(context: OperationContext, target: unknown, requested: I, component: string): Promise<WriteResult<I>> {
       const { codec, raw, requested: r, planned: p, sends: addresses } = planned(context.model, target, requested);
       const at = addresses[instanceComponents(addresses.length).indexOf(component)];
-      // One request, which takes no turn of its own: a caller writing the instances one at a time holds the
-      // setting's turn across them (a CURRENT import, `holdTurn`).
-      return at === undefined ? refuse("invalid_input") : send(context, codec, at, raw, { requested: r, planned: p });
+      // One request, in the setting's turn like any other operation on it.
+      return at === undefined ? refuse("invalid_input") : exclusive(context, instancesKey(addresses), () => send(context, codec, at, raw, { requested: r, planned: p }));
+    },
+    /**
+     * The same one request sent under `turn`, the setting's turn a CURRENT
+     * import holds across its instance steps (`holdTurn`), with no turn of
+     * its own; a turn not held under this setting's instances is refused.
+     */
+    writeComponentHeld(turn: HeldTurn, context: OperationContext, target: unknown, requested: I, component: string): Promise<WriteResult<I>> {
+      const { codec, raw, requested: r, planned: p, sends: addresses } = planned(context.model, target, requested);
+      const at = addresses[instanceComponents(addresses.length).indexOf(component)];
+      if (at === undefined || !holdsTurn(turn, instancesKey(addresses))) return refuse("invalid_input");
+      return send(context, codec, at, raw, { requested: r, planned: p });
     },
   };
 }

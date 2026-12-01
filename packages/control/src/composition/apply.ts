@@ -20,8 +20,8 @@ import type { ParameterAddress, TransportNotification, TransportOperation, Trans
 import { OperationFailureError, operationFailureOf } from "../operations/failure.js";
 import { cleanupFailureOf } from "../operations/lifecycle.js";
 import { DEVICE_RULES } from "../catalog/device.js";
-import { dryRunSettingAfter, readSetting, writeAddressesOf, writeSettingComponent, type WriteArgs } from "../operations/registry.js";
-import { holdTurn, keyOf } from "../operations/setting-io.js";
+import { dryRunSettingAfter, readSetting, writeAddressesOf, writeSettingComponent, writeSettingComponentHeld, type WriteArgs } from "../operations/registry.js";
+import { holdTurn, keyOf, type HeldTurn } from "../operations/setting-io.js";
 import type { SettingId } from "../catalog/settings.js";
 import { codecOf } from "../operations/rules.js";
 import type { CompositeStep, UnverifiedCondition, WriteOutcome } from "../operations/results.js";
@@ -532,9 +532,9 @@ async function runSteps(
     record.failure(failure?.code ?? "internal_error", failure?.phase ?? "delivery", false);
   };
   // A setting written at several instances holds its turn on the connection from its first instance step to its
-  // last, so no other operation on it, one sharing this context included, lands between them (O11). An instance
-  // step is one request and takes no turn of its own, so it runs under the held one.
-  const releases = new Map<string, () => void>();
+  // last, so no other operation on it, one sharing this context included, lands between them (O11). Each instance
+  // step is one request sent under the held turn.
+  const turns = new Map<string, HeldTurn>();
   const lastInstance = new Map<string, number>();
   for (const [index, step] of plan.steps.entries()) {
     if (step.component?.startsWith("instance-") === true) lastInstance.set(instanceGroup(step), index);
@@ -561,13 +561,17 @@ async function runSteps(
           announcements?.expect(isHead(step) ? writeAddressesOf(plan.model, step.setting, step.target) : []);
           // A required instance's step writes that instance alone (O11); others the whole write.
           const group = step.component?.startsWith("instance-") === true ? instanceGroup(step) : null;
-          if (group !== null && !releases.has(group)) {
-            releases.set(group, await holdTurn(context, writeAddressesOf(plan.model, step.setting, step.target).map(keyOf).join("|")));
+          if (group !== null && !turns.has(group)) {
+            turns.set(group, await holdTurn(context, writeAddressesOf(plan.model, step.setting, step.target).map(keyOf).join("|")));
           }
-          const written = await writeSettingComponent(context, step.component, ...args).finally(() => announcements?.expect([]));
-          if (group !== null && lastInstance.get(group) === index) {
-            releases.get(group)?.();
-            releases.delete(group);
+          const turn = group === null ? undefined : turns.get(group);
+          const written = await (turn !== undefined && step.component !== null
+            ? writeSettingComponentHeld(turn, context, step.component, ...args)
+            : writeSettingComponent(context, step.component, ...args)
+          ).finally(() => announcements?.expect([]));
+          if (turn !== undefined && group !== null && lastInstance.get(group) === index) {
+            turn.release();
+            turns.delete(group);
           }
           results[index] = { ...step, planned: written.planned, outcome: "accepted", error: null, unverified: [], ...stepsOf(step, written) };
         }
@@ -579,7 +583,7 @@ async function runSteps(
     }
   } finally {
     // A turn still held (a failure or a stop before a group's last instance) passes on to the next operation.
-    for (const release of releases.values()) release();
+    for (const turn of turns.values()) turn.release();
   }
   // E3: a stop recorded while the last step was in flight (an interruption, a lock, a lost connection) is the
   // import's first event, the steps keeping their actual outcomes. Otherwise an execution's result is settled
