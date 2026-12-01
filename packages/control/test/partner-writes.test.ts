@@ -12,14 +12,18 @@ import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import {
   previewSetting,
+  readSetting,
   readStoredValues,
   writeAddressesOf,
   writeComponentsOf,
   writeSetting,
   writeSettingComponent,
+  writeSettingComponentHeld,
   writeStoredValues,
+  type ReadArgs,
   type WriteArgs,
 } from "../src/operations/registry.js";
+import { holdTurn, keyOf } from "../src/operations/setting-io.js";
 import { FakeTransport } from "./fake-transport.js";
 
 const accepted = { kind: "success", value: null, evidence: { state: "accepted" } };
@@ -174,6 +178,65 @@ describe("F03-G writes whose partner follows natively", () => {
       expect(none.calls).toEqual([]);
       const both = new FakeTransport().script(method, accepted, accepted);
       expect((await writeSettingComponent(new OperationContext(both, "URX22"), null, ...args)).steps).toEqual(steps(value, "accepted", "accepted"));
+    }
+  });
+
+  it("let one MIX name's or color's instance writes on one connection take turns, so none lands between another's instances", async () => {
+    for (const [id, target, value, paramId, ys, , method] of TWO_INSTANCES) {
+      const at = ys.map((y) => ({ paramId, x: "0", y: `${y}` }));
+      const transport = new FakeTransport().script(method, ...Array.from({ length: 11 }, () => accepted));
+      const on = () => new OperationContext(transport, "URX44");
+      const args = [id, target, value] as unknown as WriteArgs;
+      // Two writes, then a write with a public write of its second instance alone, then a stored write back with a write.
+      await Promise.all([writeAny(on(), id, target, value), writeAny(on(), id, target, value)]);
+      await Promise.all([writeAny(on(), id, target, value), writeSettingComponent(on(), "instance-2", ...args)]);
+      const stored = writeAddressesOf("URX44", id as never, target).map(() => ({ kind: method === "setText" ? "text" : "numeric", value: method === "setText" ? "AB" : "6" }));
+      await Promise.all([writeStoredValues(on(), id as never, target, stored as never), writeAny(on(), id, target, value)]);
+      expect(transport.calls.map((call) => call.address), id).toEqual([at[0], at[1], at[0], at[1], at[0], at[1], at[1], at[0], at[1], at[0], at[1]]);
+      // A stored read started with a write reads both instances before the write sends either.
+      const text = method === "setText";
+      const mixed = new FakeTransport()
+        .script(text ? "getName" : "getNumeric", ...(text ? ["M1", "M2"].map((name) => ({ kind: "success", value: { kind: "text", value: name }, evidence: { state: "read" } })) : ["3", "4"].map((raw) => ({ kind: "success", value: raw, evidence: { state: "read" } }))))
+        .script(method, accepted, accepted);
+      await Promise.all([readStoredValues(new OperationContext(mixed, "URX44"), id as never, target), writeAny(new OperationContext(mixed, "URX44"), id, target, value)]);
+      expect(mixed.calls.map((call) => [call.method, call.address]), id).toEqual([
+        [text ? "getName" : "getNumeric", at[0]],
+        [text ? "getName" : "getNumeric", at[1]],
+        [method, at[0]],
+        [method, at[1]],
+      ]);
+    }
+  });
+
+  it("send an instance alone under a held turn only: a turn not held, released or of another setting is refused before any request", async () => {
+    const [[id, target, value, , , , method], [otherId, otherTarget]] = TWO_INSTANCES as [Instances, Instances];
+    const args = [id, target, value] as unknown as WriteArgs;
+    const key = (setting: string, to: object) => writeAddressesOf("URX44", setting as never, to).map(keyOf).join("|");
+    const transport = new FakeTransport().script(method, accepted);
+    const context = new OperationContext(transport, "URX44");
+    const turn = await holdTurn(context, key(id, target));
+    const other = await holdTurn(context, key(otherId, otherTarget));
+    expect((await writeSettingComponentHeld(turn, context, "instance-2", ...args)).outcome).toBe("accepted");
+    expect((await failureOf(writeSettingComponentHeld(other, context, "instance-2", ...args)))?.code).toBe("invalid_input");
+    expect((await failureOf(writeSettingComponentHeld({ key: key(id, target), release: () => undefined }, context, "instance-2", ...args)))?.code).toBe("invalid_input");
+    turn.release();
+    other.release();
+    expect((await failureOf(writeSettingComponentHeld(turn, context, "instance-2", ...args)))?.code).toBe("invalid_input");
+    expect(transport.calls).toHaveLength(1);
+  });
+
+  it("read a MIX name or color after a write started before it, not ahead of the write's instances", async () => {
+    for (const [id, target, value, paramId, ys, , method] of TWO_INSTANCES) {
+      const text = method === "setText";
+      const transport = new FakeTransport()
+        .script(method, accepted, accepted)
+        .script(text ? "getName" : "getNumeric", text ? { kind: "success", value: { kind: "text", value: "AB" }, evidence: { state: "read" } } : { kind: "success", value: "6", evidence: { state: "read" } });
+      await Promise.all([writeAny(new OperationContext(transport, "URX44"), id, target, value), readSetting(new OperationContext(transport, "URX44"), ...([id, target] as unknown as ReadArgs))]);
+      expect(transport.calls.map((call) => [call.method, call.address]), id).toEqual([
+        [method, { paramId, x: "0", y: `${ys[0]}` }],
+        [method, { paramId, x: "0", y: `${ys[1]}` }],
+        [text ? "getName" : "getNumeric", { paramId, x: "0", y: `${ys[0]}` }],
+      ]);
     }
   });
 

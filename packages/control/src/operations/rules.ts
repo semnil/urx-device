@@ -53,6 +53,7 @@ import type { OperationContext } from "./context.js";
 import { OperationFailureError } from "./failure.js";
 import type { AffectedConditions, CompositeStep, DryRunPlan, InsertHolderMark, Reading, UnverifiedCondition, VerifiedPlan, WritePlan, WriteResult } from "./results.js";
 import {
+  type HeldTurn,
   address,
   modelOf,
   readDecoded,
@@ -63,6 +64,9 @@ import {
   targetOf,
   checkedStored,
   eachComponent,
+  exclusive,
+  holdsTurn,
+  keyOf,
   readStored,
   stepFailure,
   writeRaw,
@@ -376,6 +380,7 @@ export function readOnly<
     writeStored?: unknown;
     writeComponents?: unknown;
     writeComponent?: unknown;
+    writeComponentHeld?: unknown;
   },
 >(handler: H) {
   const {
@@ -389,6 +394,7 @@ export function readOnly<
     writeStored: _writeStored,
     writeComponents: _writeComponents,
     writeComponent: _writeComponent,
+    writeComponentHeld: _writeComponentHeld,
     ...rest
   } = handler;
   return rest;
@@ -439,6 +445,21 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
   /** The one write of `raw` to `at`, reported with `plan`. */
   const send = <P>(context: OperationContext, codec: Codec, at: ParameterAddress, raw: I64Text, plan: WritePlan<P>) =>
     codec.text ? writeText(context, at, raw, plan) : writeRaw(context, at, raw, plan);
+  /**
+   * The queue the operations over a setting's required instances take their
+   * turn in: every instance's address, so no write, stored read or write back
+   * of them starts between another's instances. The addresses, the values and
+   * the plan are taken when the operation is called.
+   */
+  const instancesKey = (addresses: readonly ParameterAddress[]): string => addresses.map(keyOf).join("|");
+  /** The instances a write of `target` sends to, or none where the write refuses it; no traffic. */
+  const writtenInstances = (model: string, target: unknown): readonly ParameterAddress[] => {
+    try {
+      return sends(resolve(model, target, true));
+    } catch {
+      return [];
+    }
+  };
   return {
     /** The target's read resolution without traffic: its refusal, if any. */
     check(model: string, target: unknown): void {
@@ -468,11 +489,13 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
         return Object.freeze([await readStored(context, resolved.at, storedKindOf(resolved.codec))]);
       }
       // One read per required instance, as a composite read (O12): a failed one names its instance.
-      const stored: StoredValue[] = [];
-      await eachComponent(context, instanceComponents(addresses.length), async (index) => {
-        stored.push(await readStored(context, addresses[index] as ParameterAddress, storedKindOf(resolved.codec)));
+      return exclusive(context, instancesKey(addresses), async () => {
+        const stored: StoredValue[] = [];
+        await eachComponent(context, instanceComponents(addresses.length), async (index) => {
+          stored.push(await readStored(context, addresses[index] as ParameterAddress, storedKindOf(resolved.codec)));
+        });
+        return Object.freeze(stored);
       });
-      return Object.freeze(stored);
     },
     /**
      * `stored`, checked and copied before any request, written back there as
@@ -489,19 +512,21 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
       if (addresses.length < 2) {
         return writeStoredAt(context, resolved.at, stored);
       }
-      const steps: CompositeStep[] = instanceComponents(addresses.length).map((component, index) => {
-        const value = (stored[index] as StoredValue).value;
-        return { component, requested: value, planned: value, outcome: "not_sent" };
-      });
-      for (const [index, at] of addresses.entries()) {
-        try {
-          await writeStoredAt(context, at, stored, index);
-          steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
-        } catch (error) {
-          throw stepFailure(error, steps, index, { requested: stored, planned: stored });
+      return exclusive(context, instancesKey(addresses), async () => {
+        const steps: CompositeStep[] = instanceComponents(addresses.length).map((component, index) => {
+          const value = (stored[index] as StoredValue).value;
+          return { component, requested: value, planned: value, outcome: "not_sent" };
+        });
+        for (const [index, at] of addresses.entries()) {
+          try {
+            await writeStoredAt(context, at, stored, index);
+            steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
+          } catch (error) {
+            throw stepFailure(error, steps, index, { requested: stored, planned: stored });
+          }
         }
-      }
-      return { requested: stored, planned: stored, outcome: "accepted", steps };
+        return { requested: stored, planned: stored, outcome: "accepted", steps };
+      });
     },
     /**
      * The read address and decoder without traffic, for a stored value (a
@@ -529,11 +554,17 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
     },
     read(context: OperationContext, target: unknown): Promise<Reading<V>> {
       const { at, codec } = resolve(context.model, target, false);
-      if (codec.name === true) {
-        return readName(context, at) as Promise<Reading<V>>;
-      }
-      const decode = (raw: string) => codec.decode(raw) as V | undefined;
-      return codec.text ? readTextDecoded(context, at, decode) : readDecoded(context, at, decode);
+      const readOnce = (): Promise<Reading<V>> => {
+        if (codec.name === true) {
+          return readName(context, at) as Promise<Reading<V>>;
+        }
+        const decode = (raw: string) => codec.decode(raw) as V | undefined;
+        return codec.text ? readTextDecoded(context, at, decode) : readDecoded(context, at, decode);
+      };
+      // A setting written at several instances is read in its turn, so a read called after a write does not
+      // overtake it. Its one read is unchanged; a target the write refuses is read at once, as before.
+      const instances = writtenInstances(context.model, target);
+      return instances.length < 2 ? readOnce() : exclusive(context, instancesKey(instances), readOnce);
     },
     plan(model: string, target: unknown, requested: I): WritePlan<I> {
       const { requested: r, planned: p, sends: addresses } = planned(model, target, requested);
@@ -546,22 +577,36 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
       if (addresses.length < 2) {
         return send(context, codec, addresses[0] as ParameterAddress, raw, plan);
       }
-      const steps = instanceSteps(addresses.length, r, p);
-      for (const [index, at] of addresses.entries()) {
-        try {
-          await send(context, codec, at, raw, plan);
-          steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
-        } catch (error) {
-          throw stepFailure(error, steps, index, plan);
+      return exclusive(context, instancesKey(addresses), async () => {
+        const steps = instanceSteps(addresses.length, r, p);
+        for (const [index, at] of addresses.entries()) {
+          try {
+            await send(context, codec, at, raw, plan);
+            steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
+          } catch (error) {
+            throw stepFailure(error, steps, index, plan);
+          }
         }
-      }
-      return { ...plan, outcome: "accepted", steps };
+        return { ...plan, outcome: "accepted", steps } as WriteResult<I>;
+      });
     },
     /** The one write of the required instance `component` names (a CURRENT step, O11); a component the write lacks is invalid. */
     writeComponent(context: OperationContext, target: unknown, requested: I, component: string): Promise<WriteResult<I>> {
       const { codec, raw, requested: r, planned: p, sends: addresses } = planned(context.model, target, requested);
       const at = addresses[instanceComponents(addresses.length).indexOf(component)];
-      return at === undefined ? refuse("invalid_input") : send(context, codec, at, raw, { requested: r, planned: p });
+      // One request, in the setting's turn like any other operation on it.
+      return at === undefined ? refuse("invalid_input") : exclusive(context, instancesKey(addresses), () => send(context, codec, at, raw, { requested: r, planned: p }));
+    },
+    /**
+     * The same one request sent under `turn`, the setting's turn a CURRENT
+     * import holds across its instance steps (`holdTurn`), with no turn of
+     * its own; a turn not held under this setting's instances is refused.
+     */
+    writeComponentHeld(turn: HeldTurn, context: OperationContext, target: unknown, requested: I, component: string): Promise<WriteResult<I>> {
+      const { codec, raw, requested: r, planned: p, sends: addresses } = planned(context.model, target, requested);
+      const at = addresses[instanceComponents(addresses.length).indexOf(component)];
+      if (at === undefined || !holdsTurn(turn, instancesKey(addresses))) return refuse("invalid_input");
+      return send(context, codec, at, raw, { requested: r, planned: p });
     },
   };
 }

@@ -40,7 +40,7 @@ import type { OperationContext } from "./context.js";
 import type { ParameterAddress } from "./transport.js";
 import { OperationFailureError } from "./failure.js";
 import type { HeldValue, StoredAddress, StoredValue } from "./rules.js";
-import { refuse } from "./setting-io.js";
+import { refuse, type HeldTurn } from "./setting-io.js";
 import {
   compAttack,
   compAutoMakeup,
@@ -247,6 +247,8 @@ export interface WriteHandler<K extends SettingId> extends ReadHandler<K> {
   writeComponents?(model: string, target: Target<K>): readonly string[];
   /** The one write of the required instance `component` names, with no other request (a CURRENT step). */
   writeComponent?(context: OperationContext, target: Target<K>, value: Input<K>, component: string): Promise<WriteResult<Input<K>>>;
+  /** That write sent under `turn`, the setting's turn its caller holds (`holdTurn`); a turn not held is refused. */
+  writeComponentHeld?(turn: HeldTurn, context: OperationContext, target: Target<K>, value: Input<K>, component: string): Promise<WriteResult<Input<K>>>;
 }
 
 /** One handler per setting ID, writable ones with their write path. */
@@ -549,6 +551,27 @@ export function writeSettingComponent<A extends WriteArgs | DecimalWriteArgs>(
       return refuse("invalid_input");
     }
     return handler.writeComponent(context, target as Target<A[0]>, canonicalRequest(value) as Input<A[0]>, component) as Promise<WriteResult<Planned<A>>>;
+  });
+}
+
+/**
+ * The write of one required instance under `turn`, the setting's turn its
+ * caller holds across its instance writes (a CURRENT import, `holdTurn`): one
+ * request, taking no turn of its own. Not part of the package's public
+ * surface.
+ */
+export function writeSettingComponentHeld<A extends WriteArgs | DecimalWriteArgs>(
+  turn: HeldTurn,
+  context: OperationContext,
+  component: string,
+  ...[id, target, value]: A
+): Promise<WriteResult<Planned<A>>> {
+  return settled(() => {
+    const handler = writeHandler(id, context.model, target) as WriteHandler<A[0]>;
+    if (handler.writeComponentHeld === undefined) {
+      return refuse("invalid_input");
+    }
+    return handler.writeComponentHeld(turn, context, target as Target<A[0]>, canonicalRequest(value) as Input<A[0]>, component) as Promise<WriteResult<Planned<A>>>;
   });
 }
 

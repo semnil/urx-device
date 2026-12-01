@@ -83,8 +83,9 @@ export interface Transport {
   /**
    * The connection this adapter sends over, where several adapters share one: an object every adapter of the
    * connection gives, compared by identity. Optional: without it, the adapter itself stands for its connection. The
-   * package queues the writes of one Recall Safe row (F14-S), and the reads and writes of one source pair (F07-R,
-   * F16-R), per connection.
+   * package queues, per connection, the writes of one Recall Safe row (F14-S), the reads and writes of one source pair
+   * (F07-R, F16-R) and of one knob assignment (F12-K), and the writes and stored reads of a setting written at more
+   * than one instance (F03-G).
    */
   readonly connection?: object;
   /**

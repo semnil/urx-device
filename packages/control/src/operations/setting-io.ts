@@ -62,8 +62,11 @@ const queues = new WeakMap<object, Map<string, Promise<unknown>>>();
 /**
  * `run` once every earlier operation queued under `key` on this connection
  * has ended, whatever its outcome: one Recall Safe row's writes (its
- * selection is read and written whole), and one source pair's reads and
- * writes (its two halves are one value). It sends nothing of its own.
+ * selection is read and written whole), one source pair's reads and writes
+ * (its two halves are one value), one knob assignment's (its three
+ * components are one value), and the writes and stored reads of a setting
+ * written at more than one instance (its instances hold one value). It
+ * sends nothing of its own.
  */
 export function exclusive<T>(context: OperationContext, key: string, run: () => Promise<T>): Promise<T> {
   const connection = context.transport.connection ?? context.transport;
@@ -83,6 +86,49 @@ export function exclusive<T>(context: OperationContext, key: string, run: () => 
     if (byKey.get(key) === settled) byKey.delete(key);
   });
   return result;
+}
+
+/** A turn taken with `holdTurn`: the key it holds, until `release` is called. */
+export interface HeldTurn {
+  readonly key: string;
+  release(): void;
+}
+
+/** The turns held now; a released one leaves. */
+const heldTurns = new WeakSet<HeldTurn>();
+
+/**
+ * Takes the turn under `key` on this connection for an operation that sends
+ * one value's requests as separate calls (a CURRENT import's instance steps),
+ * once every earlier operation under it has ended: until the returned turn is
+ * released, every other operation under `key` waits, one sharing the
+ * holder's context included, and only a call given the turn (`holdsTurn`)
+ * sends under it.
+ */
+export function holdTurn(context: OperationContext, key: string): Promise<HeldTurn> {
+  return new Promise((taken) => {
+    void exclusive(
+      context,
+      key,
+      () =>
+        new Promise<void>((released) => {
+          const turn: HeldTurn = {
+            key,
+            release: () => {
+              heldTurns.delete(turn);
+              released();
+            },
+          };
+          heldTurns.add(turn);
+          taken(turn);
+        }),
+    );
+  });
+}
+
+/** Whether `turn` is held now, under `key`. */
+export function holdsTurn(turn: HeldTurn, key: string): boolean {
+  return heldTurns.has(turn) && turn.key === key;
 }
 
 /** The value of a read and its receipt time, or the failure it reports. */
