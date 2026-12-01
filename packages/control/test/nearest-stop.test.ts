@@ -22,11 +22,11 @@ function tables(): { stops: readonly number[]; scale: number }[] {
 }
 
 /** An independent linear search over exact distances; the first equally near stop wins. */
-function nearestByDistance(stops: readonly number[], scale: number, requested: Exact): number {
+function nearestByDistance(stops: readonly Exact[], requested: Exact): number {
   let best = 0;
   let distance: Exact | undefined;
   for (let i = 0; i < stops.length; i++) {
-    const delta = subtract(requested, divide(constant(stops[i]!), constant(scale)));
+    const delta = subtract(requested, stops[i]!);
     const absolute = { n: delta.n < 0n ? -delta.n : delta.n, d: delta.d };
     if (distance === undefined || compare(absolute, distance) < 0) { best = i; distance = absolute; }
   }
@@ -34,21 +34,22 @@ function nearestByDistance(stops: readonly number[], scale: number, requested: E
 }
 
 describe("exact nearest stops", () => {
-  it("matches exact distances at every catalog stop, midpoint and either side", () => {
-    const entries = tables();
+  const entries = tables();
+  it("visits the catalog's fixed and contextual stop tables", () => {
     expect(entries.length).toBeGreaterThan(100);
-    for (const { stops, scale } of entries) {
-      expect(stops.length).toBeGreaterThan(0);
-      const values = [constant(stops[0]! / scale - 1), constant(stops[stops.length - 1]! / scale + 1)];
-      for (let i = 0; i < stops.length; i++) {
-        values.push(divide(constant(stops[i]!), constant(scale)));
-        if (i + 1 === stops.length) continue;
-        expect(stops[i]!).toBeLessThanOrEqual(stops[i + 1]!);
-        const midpoint = divide(add(constant(stops[i]!), constant(stops[i + 1]!)), constant(2 * scale));
-        values.push(midpoint, add(midpoint, constant(0.0000001)), subtract(midpoint, constant(0.0000001)));
-      }
-      for (const value of values) expect(nearestStopIndexExact(stops, scale, value)).toBe(nearestByDistance(stops, scale, value));
+  });
+  it.each(entries.map((entry, index) => ({ ...entry, index })))("matches exact distances for catalog table $index", ({ stops, scale }) => {
+    expect(stops.length).toBeGreaterThan(0);
+    const exactStops = stops.map((stop) => divide(constant(stop), constant(scale)));
+    const values = [subtract(exactStops[0]!, constant(1)), add(exactStops[exactStops.length - 1]!, constant(1))];
+    for (let i = 0; i < stops.length; i++) {
+      values.push(exactStops[i]!);
+      if (i + 1 === stops.length) continue;
+      expect(stops[i]!).toBeLessThanOrEqual(stops[i + 1]!);
+      const midpoint = divide(add(exactStops[i]!, exactStops[i + 1]!), constant(2));
+      values.push(midpoint, add(midpoint, constant(0.0000001)), subtract(midpoint, constant(0.0000001)));
     }
+    for (const value of values) expect(nearestStopIndexExact(stops, scale, value)).toBe(nearestByDistance(exactStops, value));
   });
   it("keeps decimal display units exact before summing adjacent stops", () => {
     expect(nearestStopIndex([0.1, 0.2], 1, 0.15)).toBe(0);
