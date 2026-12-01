@@ -62,8 +62,11 @@ const queues = new WeakMap<object, Map<string, Promise<unknown>>>();
 /**
  * `run` once every earlier operation queued under `key` on this connection
  * has ended, whatever its outcome: one Recall Safe row's writes (its
- * selection is read and written whole), and one source pair's reads and
- * writes (its two halves are one value). It sends nothing of its own.
+ * selection is read and written whole), one source pair's reads and writes
+ * (its two halves are one value), one knob assignment's (its three
+ * components are one value), and the writes and stored reads of a setting
+ * written at more than one instance (its instances hold one value). It
+ * sends nothing of its own.
  */
 export function exclusive<T>(context: OperationContext, key: string, run: () => Promise<T>): Promise<T> {
   const connection = context.transport.connection ?? context.transport;

@@ -5,7 +5,7 @@ import { MODELS } from "../src/catalog/models.js";
 import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import { dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, writeSetting, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
-import { settingHandlers, writeAddressesOf } from "../src/operations/registry.js";
+import { readStoredValues, settingHandlers, writeAddressesOf, writeStoredValues } from "../src/operations/registry.js";
 import { FakeTransport } from "./fake-transport.js";
 
 const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
@@ -90,6 +90,35 @@ describe("knob assignments and bank (F12-K)", () => {
       { component: "parameter2", requested: "Level", planned: "Level", outcome: "not_sent" },
     ]);
     expect(partial.calls.length).toBe(2);
+  });
+
+  it("let one knob's reads and writes on one connection take turns, so none lands between another's components", async () => {
+    const NONE = { function: "No Assign", parameter1: "", parameter2: "" };
+    const target = { bank: 1, knob: "a" };
+    const addresses = writeAddressesOf("URX44", "knob.assignment", target);
+    // Two writes started together; the second's target and value are changed by the caller once called.
+    const writes = new FakeTransport().script("setText", ...Array.from({ length: 6 }, () => accepted));
+    const moving: { bank: number; knob: string } = { ...target };
+    const given = { ...MONITOR };
+    const both = [writeAny(new OperationContext(writes, "URX44"), "knob.assignment", target, NONE), writeAny(new OperationContext(writes, "URX44"), "knob.assignment", moving, given)];
+    moving.knob = "b";
+    given.function = "No Assign";
+    await Promise.all(both);
+    expect(writes.calls.map(({ address, value }) => [address, value])).toEqual([
+      ...addresses.map((address, index) => [address, ["No Assign", "", ""][index]]),
+      ...addresses.map((address, index) => [address, ["Monitor", "Monitor 2", "Level"][index]]),
+    ]);
+    // A read started with a write, and a write started with a stored read, each run whole before the other.
+    const mixed = new FakeTransport().script("getText", read("Monitor"), read("Monitor 2"), read("Level"), read("No Assign"), read(""), read("")).script("setText", accepted, accepted, accepted, accepted, accepted, accepted);
+    const on = () => new OperationContext(mixed, "URX44");
+    await Promise.all([readAny(on(), "knob.assignment", target), writeAny(on(), "knob.assignment", target, NONE)]);
+    await Promise.all([writeAny(on(), "knob.assignment", target, MONITOR), readStoredValues(on(), "knob.assignment", target)]);
+    expect(mixed.calls.map(({ method }) => method)).toEqual([...Array(3).fill("getText"), ...Array(6).fill("setText"), ...Array(3).fill("getText")]);
+    // A stored write back started with a write: its three components, then the write's three.
+    const back = new FakeTransport().script("setText", ...Array.from({ length: 6 }, () => accepted));
+    const stored = ["Monitor", "Monitor 2", "Level"].map((value) => ({ kind: "text" as const, value }));
+    await Promise.all([writeStoredValues(new OperationContext(back, "URX44"), "knob.assignment", target, stored), writeAny(new OperationContext(back, "URX44"), "knob.assignment", target, NONE)]);
+    expect(back.calls.map(({ value }) => value)).toEqual(["Monitor", "Monitor 2", "Level", "No Assign", "", ""]);
   });
 
   it("refuse an illegal triple or selector before any request, and read the bank 1…4", async () => {

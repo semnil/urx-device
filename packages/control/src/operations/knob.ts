@@ -10,7 +10,7 @@ import type { OperationContext } from "./context.js";
 import type { CompositeStep, Reading, WritePlan, WriteResult } from "./results.js";
 import type { StoredAddress, StoredValue } from "./rules.js";
 import type { ParameterAddress } from "./transport.js";
-import { address, checkedStored, eachComponent, modelOf, readStored, readTextDecoded, refuse, stepFailure, targetOf, writeStoredAt, writeText } from "./setting-io.js";
+import { address, checkedStored, eachComponent, exclusive, keyOf, modelOf, readStored, readTextDecoded, refuse, stepFailure, targetOf, writeStoredAt, writeText } from "./setting-io.js";
 
 const rule = KNOB_RULES["knob.assignment"];
 
@@ -42,6 +42,13 @@ function planOf(requested: unknown) {
   return { value, values, steps };
 }
 
+/**
+ * The queue a knob's reads and writes take their turn in: its three
+ * components' addresses, so none starts between another's components. The
+ * slot, the values and the plan are taken when the operation is called.
+ */
+const knobKey = (y: number): string => rule.components.map((component) => keyOf(address(component.paramId, y))).join("|");
+
 export const knobAssignment = {
   /** The bank and knob checked without traffic: the refusal a read would make before any request. */
   check(model: string, target: unknown): void {
@@ -59,24 +66,28 @@ export const knobAssignment = {
   },
   async read(context: OperationContext, target: unknown): Promise<Reading<KnobAssignmentReading>> {
     const y = slot(context.model, target);
-    const components: Record<string, Reading<string>> = {};
-    await eachComponent(context, rule.components.map((component) => component.name), async (index) => {
-      const component = rule.components[index] as (typeof rule.components)[number];
-      // An actual string each; an empty string is a value.
-      components[component.name] = await readTextDecoded(context, address(component.paramId, y), (text) => text);
+    return exclusive(context, knobKey(y), async () => {
+      const components: Record<string, Reading<string>> = {};
+      await eachComponent(context, rule.components.map((component) => component.name), async (index) => {
+        const component = rule.components[index] as (typeof rule.components)[number];
+        // An actual string each; an empty string is a value.
+        components[component.name] = await readTextDecoded(context, address(component.paramId, y), (text) => text);
+      });
+      const value = components as unknown as KnobAssignmentReading;
+      return { value, observedAt: value.parameter2.observedAt };
     });
-    const value = components as unknown as KnobAssignmentReading;
-    return { value, observedAt: value.parameter2.observedAt };
   },
   /** The three strings stored, as the unit returns them, any triple included; failing whole as `read` does. */
   async readStored(context: OperationContext, target: unknown): Promise<readonly StoredValue[]> {
     const y = slot(context.model, target);
-    const stored: StoredValue[] = [];
-    await eachComponent(context, rule.components.map((component) => component.name), async (index) => {
-      const component = rule.components[index] as (typeof rule.components)[number];
-      stored.push(await readStored(context, address(component.paramId, y), "text"));
+    return exclusive(context, knobKey(y), async () => {
+      const stored: StoredValue[] = [];
+      await eachComponent(context, rule.components.map((component) => component.name), async (index) => {
+        const component = rule.components[index] as (typeof rule.components)[number];
+        stored.push(await readStored(context, address(component.paramId, y), "text"));
+      });
+      return Object.freeze(stored);
     });
-    return Object.freeze(stored);
   },
   /**
    * The three strings of `stored`, checked and copied before any request,
@@ -89,19 +100,21 @@ export const knobAssignment = {
       rule.components.map((component) => ({ at: address(component.paramId, y), kind: "text" as const })),
       given,
     );
-    const steps: CompositeStep[] = rule.components.map((component, index) => {
-      const value = (stored[index] as StoredValue).value;
-      return { component: component.name, requested: value, planned: value, outcome: "not_sent" as const };
-    });
-    for (const [index, component] of rule.components.entries()) {
-      try {
-        await writeStoredAt(context, address(component.paramId, y), stored, index);
-        steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
-      } catch (error) {
-        throw stepFailure(error, steps, index, { requested: stored, planned: stored });
+    return exclusive(context, knobKey(y), async () => {
+      const steps: CompositeStep[] = rule.components.map((component, index) => {
+        const value = (stored[index] as StoredValue).value;
+        return { component: component.name, requested: value, planned: value, outcome: "not_sent" as const };
+      });
+      for (const [index, component] of rule.components.entries()) {
+        try {
+          await writeStoredAt(context, address(component.paramId, y), stored, index);
+          steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
+        } catch (error) {
+          throw stepFailure(error, steps, index, { requested: stored, planned: stored });
+        }
       }
-    }
-    return { requested: stored, planned: stored, outcome: "accepted", steps };
+      return { requested: stored, planned: stored, outcome: "accepted", steps };
+    });
   },
   plan(model: string, target: unknown, requested: KnobAssignment): WritePlan<KnobAssignment> {
     slot(model, target);
@@ -112,15 +125,17 @@ export const knobAssignment = {
     const y = slot(context.model, target);
     // One plan for the whole write: the sent strings, the steps and the results never follow later edits of `requested`.
     const { value, values, steps: planned } = planOf(requested);
-    const steps: CompositeStep[] = [...planned];
-    for (const [index, component] of rule.components.entries()) {
-      try {
-        await writeText(context, address(component.paramId, y), values[index] as string, { requested: values[index], planned: values[index] });
-        steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
-      } catch (error) {
-        throw stepFailure(error, steps, index, { requested: value, planned: value });
+    return exclusive(context, knobKey(y), async () => {
+      const steps: CompositeStep[] = [...planned];
+      for (const [index, component] of rule.components.entries()) {
+        try {
+          await writeText(context, address(component.paramId, y), values[index] as string, { requested: values[index], planned: values[index] });
+          steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
+        } catch (error) {
+          throw stepFailure(error, steps, index, { requested: value, planned: value });
+        }
       }
-    }
-    return { requested: value, planned: value, outcome: "accepted", steps };
+      return { requested: value, planned: value, outcome: "accepted", steps };
+    });
   },
 };

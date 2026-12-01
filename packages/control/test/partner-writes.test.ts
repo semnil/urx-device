@@ -177,6 +177,33 @@ describe("F03-G writes whose partner follows natively", () => {
     }
   });
 
+  it("let one MIX name's or color's instance writes on one connection take turns, so none lands between another's instances", async () => {
+    for (const [id, target, value, paramId, ys, , method] of TWO_INSTANCES) {
+      const at = ys.map((y) => ({ paramId, x: "0", y: `${y}` }));
+      const transport = new FakeTransport().script(method, ...Array.from({ length: 11 }, () => accepted));
+      const on = () => new OperationContext(transport, "URX44");
+      const args = [id, target, value] as unknown as WriteArgs;
+      // Two writes, then a write with a CURRENT step of its second instance, then a stored write back with a write.
+      await Promise.all([writeAny(on(), id, target, value), writeAny(on(), id, target, value)]);
+      await Promise.all([writeAny(on(), id, target, value), writeSettingComponent(on(), "instance-2", ...args)]);
+      const stored = writeAddressesOf("URX44", id as never, target).map(() => ({ kind: method === "setText" ? "text" : "numeric", value: method === "setText" ? "AB" : "6" }));
+      await Promise.all([writeStoredValues(on(), id as never, target, stored as never), writeAny(on(), id, target, value)]);
+      expect(transport.calls.map((call) => call.address), id).toEqual([at[0], at[1], at[0], at[1], at[0], at[1], at[1], at[0], at[1], at[0], at[1]]);
+      // A stored read started with a write reads both instances before the write sends either.
+      const text = method === "setText";
+      const mixed = new FakeTransport()
+        .script(text ? "getName" : "getNumeric", ...(text ? ["M1", "M2"].map((name) => ({ kind: "success", value: { kind: "text", value: name }, evidence: { state: "read" } })) : ["3", "4"].map((raw) => ({ kind: "success", value: raw, evidence: { state: "read" } }))))
+        .script(method, accepted, accepted);
+      await Promise.all([readStoredValues(new OperationContext(mixed, "URX44"), id as never, target), writeAny(new OperationContext(mixed, "URX44"), id, target, value)]);
+      expect(mixed.calls.map((call) => [call.method, call.address]), id).toEqual([
+        [text ? "getName" : "getNumeric", at[0]],
+        [text ? "getName" : "getNumeric", at[1]],
+        [method, at[0]],
+        [method, at[1]],
+      ]);
+    }
+  });
+
   it("read and write back the values stored at both instances, in order", async () => {
     const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
     for (const [id, target, , paramId, ys, , method] of TWO_INSTANCES) {
