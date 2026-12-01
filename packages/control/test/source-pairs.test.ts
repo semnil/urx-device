@@ -564,6 +564,16 @@ describe("source pairs (F07-R, F08-M, F16-R)", () => {
     expect(storedValueDecoder("URX44", "output.source", { output: "main", side: "left" })?.({ kind: "numeric", value: "256" })).toBe("stereo-left");
   });
 
+  it("decode no pair from a stored value set of another length, and decode no file setting a read cannot locate", () => {
+    const located = settingHandlers["output.source-pair"].locateAll?.("URX44", { output: "main" });
+    if (located === undefined) throw new Error("output.source-pair locates no address set");
+    expect(located.at).toHaveLength(2);
+    expect(located.decode(["0"])).toBeUndefined();
+    expect(located.decode(["0", "0", "0"])).toBeUndefined();
+    // A setting with no single address and no address set: its file value is not one this package decodes.
+    expect(refusal(() => decodeFileSetting({ params: [] } as unknown as UrxfChunk, "URX44", ...(["knob.assignment", { bank: 1, knob: "a" }] as unknown as ReadArgs)))).toBe("unsupported_operation");
+  });
+
   it("publish each model's pairs and every known token from the halves' lanes, `split` among neither", () => {
     const value = settingDefinitions["output.source-pair"].rule.value;
     expect(settingDefinitions["bus.source-pair"].rule.value).toBe(value);
