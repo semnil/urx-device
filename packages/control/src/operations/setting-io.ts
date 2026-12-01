@@ -69,8 +69,6 @@ const queues = new WeakMap<object, Map<string, Promise<unknown>>>();
  * sends nothing of its own.
  */
 export function exclusive<T>(context: OperationContext, key: string, run: () => Promise<T>): Promise<T> {
-  // An operation that holds the turn (`holdTurn`) runs its own requests under it at once.
-  if (held.get(context)?.has(key) === true) return run();
   const connection = context.transport.connection ?? context.transport;
   let byKey = queues.get(connection);
   if (byKey === undefined) {
@@ -90,32 +88,17 @@ export function exclusive<T>(context: OperationContext, key: string, run: () => 
   return result;
 }
 
-/** The keys each operation's context holds the turn of (`holdTurn`). */
-const held = new WeakMap<OperationContext, Set<string>>();
-
 /**
  * Takes the turn under `key` on this connection for an operation that sends
- * several requests of one value as separate calls (a CURRENT import's
- * instance steps), once every earlier operation under it has ended: until the
- * returned release is called, the operation's own calls under `key` run at
- * once, and every other operation under it waits.
+ * one value's requests as separate calls of one request each (a CURRENT
+ * import's instance steps, which take no turn of their own), once every
+ * earlier operation under it has ended: until the returned release is called,
+ * every other operation under `key` waits, one sharing the holder's context
+ * included.
  */
 export function holdTurn(context: OperationContext, key: string): Promise<() => void> {
   return new Promise((taken) => {
-    void exclusive(
-      context,
-      key,
-      () =>
-        new Promise<void>((released) => {
-          const keys = held.get(context) ?? new Set<string>();
-          held.set(context, keys);
-          keys.add(key);
-          taken(() => {
-            keys.delete(key);
-            released();
-          });
-        }),
-    );
+    void exclusive(context, key, () => new Promise<void>((released) => taken(released)));
   });
 }
 

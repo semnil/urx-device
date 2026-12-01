@@ -532,7 +532,8 @@ async function runSteps(
     record.failure(failure?.code ?? "internal_error", failure?.phase ?? "delivery", false);
   };
   // A setting written at several instances holds its turn on the connection from its first instance step to its
-  // last, so no other operation's write lands between them (O11).
+  // last, so no other operation on it, one sharing this context included, lands between them (O11). An instance
+  // step is one request and takes no turn of its own, so it runs under the held one.
   const releases = new Map<string, () => void>();
   const lastInstance = new Map<string, number>();
   for (const [index, step] of plan.steps.entries()) {

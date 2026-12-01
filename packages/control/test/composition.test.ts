@@ -17,7 +17,7 @@ import * as operations from "../src/operations/index.js";
 import { ConsoleLockGuard } from "../src/operations/console-lock.js";
 import { OperationContext } from "../src/operations/context.js";
 import { OperationFailureError, operationFailureOf } from "../src/operations/failure.js";
-import { settingHandlers, validateSetting, writeSetting, type WriteArgs } from "../src/operations/registry.js";
+import { readSetting, settingHandlers, validateSetting, writeSetting, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
 import { codecOf } from "../src/operations/rules.js";
 import type { TransportNotification } from "../src/operations/transport.js";
 import { FakeTransport } from "./fake-transport.js";
@@ -2365,8 +2365,8 @@ describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
     }
   });
 
-  it("hold a MIX name's turn across its two instance steps, so a write on the same connection waits for both (O11)", async () => {
-    for (const model of models) {
+  it("hold a MIX name's turn across its two instance steps, so a write or read on the same connection, the same context included, waits for both (O11)", async () => {
+    for (const [model, shared] of models.flatMap((each) => [[each, false], [each, true]] as const)) {
       const plan = planCurrent(synthesize(model), model);
       const mix1 = { ...plan, steps: plan.steps.filter((s) => s.setting === "bus.name" && (s.target as { bus: string }).bus === "mix-1"), omissions: [] };
       // The first instance write starts another write of the same name on the same connection.
@@ -2377,6 +2377,10 @@ describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
           this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
           return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
         }
+        override getName(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getName"]>[1]): Promise<unknown> {
+          this.calls.push({ method: "getName", address: address as never, ticket: request.requestTicket });
+          return Promise.resolve({ kind: "success", value: { kind: "text", value: "ZZ" }, evidence: { state: "read" } });
+        }
         override setText(address: { paramId: number; x: string; y: string }, value: string, request: Parameters<FakeTransport["setText"]>[2]): Promise<unknown> {
           this.calls.push({ method: "setText", address: address as never, value, ticket: request.requestTicket });
           const start = this.onFirst;
@@ -2386,21 +2390,26 @@ describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
         }
       }
       const unit = new Unit();
+      const context = new OperationContext(unit, model);
+      const otherContext = shared ? context : new OperationContext(unit, model);
       let other: Promise<unknown> | undefined;
       unit.onFirst = () => {
-        other = writeSetting(new OperationContext(unit, model), ...(["bus.name", { bus: "mix-1" }, "ZZ"] as unknown as WriteArgs));
+        other = Promise.all([
+          writeSetting(otherContext, ...(["bus.name", { bus: "mix-1" }, "ZZ"] as unknown as WriteArgs)),
+          readSetting(otherContext, ...(["bus.name", { bus: "mix-1" }] as unknown as ReadArgs)),
+        ]);
       };
-      const context = new OperationContext(unit, model);
       const guard = await ConsoleLockGuard.open(context);
       const result = await applyCurrent(context, mix1, { guard });
       await guard.release();
       await other;
-      expect(result.error, model).toBeNull();
+      const label = `${model} shared ${shared}`;
+      expect(result.error, label).toBeNull();
       const own = String(mix1.steps[0]?.requested);
       expect(
-        unit.calls.filter((c) => c.method === "setText").map((c) => `${c.address.y} ${String(c.value)}`),
-        model,
-      ).toEqual([`0 ${own}`, `1 ${own}`, "0 ZZ", "1 ZZ"]);
+        unit.calls.filter((c) => c.method === "setText" || c.method === "getName").map((c) => `${c.method} ${c.address.y} ${c.method === "setText" ? String(c.value) : ""}`.trim()),
+        label,
+      ).toEqual([`setText 0 ${own}`, `setText 1 ${own}`, "setText 0 ZZ", "setText 1 ZZ", "getName 0"]);
     }
   });
 

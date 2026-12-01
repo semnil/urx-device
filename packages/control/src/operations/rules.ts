@@ -590,8 +590,9 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
     writeComponent(context: OperationContext, target: unknown, requested: I, component: string): Promise<WriteResult<I>> {
       const { codec, raw, requested: r, planned: p, sends: addresses } = planned(context.model, target, requested);
       const at = addresses[instanceComponents(addresses.length).indexOf(component)];
-      // One instance's write takes its turn with the operations over all of them.
-      return at === undefined ? refuse("invalid_input") : exclusive(context, instancesKey(addresses), () => send(context, codec, at, raw, { requested: r, planned: p }));
+      // One request, which takes no turn of its own: a caller writing the instances one at a time holds the
+      // setting's turn across them (a CURRENT import, `holdTurn`).
+      return at === undefined ? refuse("invalid_input") : send(context, codec, at, raw, { requested: r, planned: p });
     },
   };
 }
