@@ -496,6 +496,63 @@ export interface TrackSettingRule {
   readonly value: ValueRule;
 }
 
+/** One source a pair setting takes: its token, and the lane each half is set to. */
+export interface SourcePair {
+  readonly token: string;
+  readonly left: string;
+  readonly right: string;
+}
+
+/**
+ * The value of a source pair setting (F07-R, F16-R): one source for both
+ * halves of a destination, by token. `byModel` lists each model's pairs,
+ * derived from the halves' lane lists; a write sends a pair's two lanes as
+ * each half's own port choice plans them, and is unsupported unless both
+ * halves' write lists take them. A read decodes both halves and names the
+ * pair they form, or `split` where they form none: a value a read gives and
+ * a write does not take. `known` lists every token any model has: one the
+ * model lacks is unsupported there, anything else invalid.
+ */
+export interface SourcePairRule {
+  readonly kind: "source-pair";
+  readonly known: readonly string[];
+  readonly byModel: { readonly [model: string]: readonly SourcePair[] };
+  readonly split: string;
+}
+
+/**
+ * An output destination's source pair (F07-R): the target names an output;
+ * its two halves are the left and right sides `sides` addresses, written
+ * left first as one operation.
+ */
+export interface OutputPairSettingRule {
+  readonly target: "output-pair";
+  readonly sides: OutputSideSettingRule;
+  readonly value: SourcePairRule;
+}
+
+/**
+ * A bus's source pair (F07-R, F08-M): the target names a bus; its two halves
+ * are the left and right sides `sides` addresses, written left first as one
+ * operation.
+ */
+export interface BusPairSettingRule {
+  readonly target: "bus-pair";
+  readonly sides: BusSideSettingRule;
+  readonly value: SourcePairRule;
+}
+
+/**
+ * A recorder track pair's source (F16-R): the target names a pair p from 1 to
+ * half of `tracks`, whose two halves are tracks 2p − 1 and 2p, written in
+ * that order as one operation.
+ */
+export interface TrackPairSettingRule {
+  readonly target: "track-pair";
+  readonly tracks: TrackSettingRule;
+  readonly value: SourcePairRule;
+}
+
 /**
  * A physical input jack's setting (F02-B): the target names a jack of the
  * model; y = jack − 1. `only` restricts it to some jacks (HI-Z): another jack
@@ -552,6 +609,9 @@ export type SettingRule =
   | ChannelSideSettingRule
   | PairSettingRule
   | TrackSettingRule
+  | OutputPairSettingRule
+  | BusPairSettingRule
+  | TrackPairSettingRule
   | KnobAssignmentRule
   | DeviceSettingRule
   | OutputSettingRule

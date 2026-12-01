@@ -76,7 +76,7 @@ import type { ParameterAddress } from "./transport.js";
  * undefined for an invalid value and "unsupported" for a known value the
  * model lacks.
  */
-interface Codec {
+export interface Codec {
   readonly text: boolean;
   /** A display name, read through the name-specific read. */
   readonly name?: true;
@@ -363,8 +363,21 @@ function dryRunOf<V>(run: (context: OperationContext, target: unknown, requested
     run(context, target, requested, new Set(affected ?? []))) as DryRun<V>;
 }
 
-/** A read-only setting's handler (a known setting without a write): no plan, write, validation or dry run. */
-export function readOnly<H extends { plan?: unknown; write?: unknown; validate?: unknown; dryRun?: unknown; writeAddresses?: unknown; storedAddresses?: unknown; readStored?: unknown; writeStored?: unknown }>(handler: H) {
+/** A read-only setting's handler (a known setting without a write): no plan, write, validation, dry run or component write. */
+export function readOnly<
+  H extends {
+    plan?: unknown;
+    write?: unknown;
+    validate?: unknown;
+    dryRun?: unknown;
+    writeAddresses?: unknown;
+    storedAddresses?: unknown;
+    readStored?: unknown;
+    writeStored?: unknown;
+    writeComponents?: unknown;
+    writeComponent?: unknown;
+  },
+>(handler: H) {
   const {
     plan: _plan,
     write: _write,
@@ -374,6 +387,8 @@ export function readOnly<H extends { plan?: unknown; write?: unknown; validate?:
     storedAddresses: _storedAddresses,
     readStored: _readStored,
     writeStored: _writeStored,
+    writeComponents: _writeComponents,
+    writeComponent: _writeComponent,
     ...rest
   } = handler;
   return rest;
@@ -390,7 +405,7 @@ function writesOn(gate: WriteGate, model: string): boolean {
  * not move its partner, every address a write sends to in order (F03-G's
  * measured exception, `at` first).
  */
-interface Resolved {
+export interface Resolved {
   readonly at: ParameterAddress;
   readonly codec: Codec;
   readonly writes?: readonly ParameterAddress[];
@@ -731,7 +746,7 @@ export interface StoredAddress {
 }
 
 /** The kind of value a codec's address stores. */
-function storedKindOf(codec: Codec): StoredKind {
+export function storedKindOf(codec: Codec): StoredKind {
   return codec.name === true ? "name" : codec.text ? "text" : "numeric";
 }
 
@@ -1147,13 +1162,16 @@ function busSide(model: string, target: unknown, known: readonly string[], extra
   return { bus: own.bus, side: own.side as (typeof SIDES)[number], band: own.band };
 }
 
-/** A per-side bus setting whose handler is built from `rule`: the target names a bus and one side. */
-export function busSideRuleSetting<V>(rule: BusSideSettingRule) {
+/**
+ * The address and codec of the bus side a target names under `rule`, a
+ * write's with its gate: the resolution of a per-side bus setting.
+ */
+export function busSideResolver(rule: BusSideSettingRule): (model: string, target: unknown, write: boolean) => Resolved {
   // A port choice depends on the model; any other codec is built once.
   const fixed = rule.value.kind === "port-choice" ? undefined : codecOf(rule.value);
   // Only a setting with a sideless destination (oscillator.assign's FX) lets a target omit the side.
   const sideOptional = Object.values(rule.address).some((entry) => entry?.sideless === true);
-  return handler<V>((model, target, write) => {
+  return (model, target, write) => {
     modelOf(model);
     const own = targetOf<{ bus?: unknown; side?: unknown }>(target, ["bus", "side"]);
     if (typeof own.bus !== "string" || !rule.known.includes(own.bus)) {
@@ -1178,7 +1196,12 @@ export function busSideRuleSetting<V>(rule: BusSideSettingRule) {
     const codec = at.value === undefined ? (fixed ?? codecOf(rule.value, model)) : codecOf(at.value, model);
     const paramId = typeof at.paramId === "number" ? at.paramId : at.paramId[side];
     return { at: address(paramId, at.y[side]), codec };
-  });
+  };
+}
+
+/** A per-side bus setting whose handler is built from `rule`: the target names a bus and one side. */
+export function busSideRuleSetting<V>(rule: BusSideSettingRule) {
+  return handler<V>(busSideResolver(rule));
 }
 
 /**
@@ -1430,9 +1453,13 @@ export function busBandRuleSetting<V>(rule: BusBandSettingRule) {
   });
 }
 
-/** An output per-side setting whose handler is built from `rule`: the target names an output and one side. */
-export function outputSideRuleSetting<V>(rule: OutputSideSettingRule) {
-  return handler<V>((model, target) => {
+/**
+ * The address and codec of the output side a target names under `rule`: the
+ * resolution of an output per-side setting. An output the model lacks is
+ * unsupported.
+ */
+export function outputSideResolver(rule: OutputSideSettingRule): (model: string, target: unknown) => Resolved {
+  return (model, target) => {
     const known = modelOf(model);
     const own = targetOf<{ output?: unknown; side?: unknown }>(target, ["output", "side"]);
     if (typeof own.output !== "string" || !rule.known.includes(own.output) || !SIDES.includes(own.side as "left")) {
@@ -1443,7 +1470,12 @@ export function outputSideRuleSetting<V>(rule: OutputSideSettingRule) {
       return refuse("unsupported_operation");
     }
     return { at: address(at.paramId, at.y[own.side as "left" | "right"]), codec: codecOf(at.value ?? rule.value, known) };
-  });
+  };
+}
+
+/** An output per-side setting whose handler is built from `rule`: the target names an output and one side. */
+export function outputSideRuleSetting<V>(rule: OutputSideSettingRule) {
+  return handler<V>(outputSideResolver(rule));
 }
 
 /** An output setting whose handler is built from `rule`: the target names an output only. */
@@ -1548,9 +1580,13 @@ export function deviceRuleSetting<V, I = V>(rule: DeviceSettingRule) {
   };
 }
 
-/** A recorder track setting whose handler is built from `rule`: the target names a track only. */
-export function trackRuleSetting<V>(rule: TrackSettingRule) {
-  return handler<V>((model, target) => {
+/**
+ * The address and codec of the recorder track a target names under `rule`:
+ * the resolution of a track setting. A model without the recorder is
+ * unsupported.
+ */
+export function trackResolver(rule: TrackSettingRule): (model: string, target: unknown) => Resolved {
+  return (model, target) => {
     const known = modelOf(model);
     const own = targetOf<{ track?: unknown }>(target, ["track"]);
     if (typeof own.track !== "number" || !Number.isInteger(own.track) || own.track < 1 || own.track > rule.tracks) {
@@ -1560,7 +1596,12 @@ export function trackRuleSetting<V>(rule: TrackSettingRule) {
       return refuse("unsupported_operation");
     }
     return { at: address(rule.paramId, own.track - 1), codec: codecOf(rule.value, known) };
-  });
+  };
+}
+
+/** A recorder track setting whose handler is built from `rule`: the target names a track only. */
+export function trackRuleSetting<V>(rule: TrackSettingRule) {
+  return handler<V>(trackResolver(rule));
 }
 
 /** A physical input jack setting whose handler is built from `rule`: the target names a jack only. */

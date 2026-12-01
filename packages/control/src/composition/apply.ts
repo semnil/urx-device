@@ -23,7 +23,7 @@ import { DEVICE_RULES } from "../catalog/device.js";
 import { dryRunSettingAfter, readSetting, writeAddressesOf, writeSettingComponent, type WriteArgs } from "../operations/registry.js";
 import type { SettingId } from "../catalog/settings.js";
 import { codecOf } from "../operations/rules.js";
-import type { UnverifiedCondition, WriteOutcome } from "../operations/results.js";
+import type { CompositeStep, UnverifiedCondition, WriteOutcome } from "../operations/results.js";
 import { PendingEffects } from "./effects.js";
 import type { CurrentPlan, PlannedStep } from "./plan.js";
 
@@ -33,6 +33,13 @@ export interface StepResult extends PlannedStep {
   readonly error: string | null;
   /** In a dry run, the step's prerequisites an earlier unsent step can change (O13); empty otherwise. */
   readonly unverified: readonly UnverifiedCondition[];
+  /**
+   * The component writes of a step whose one write sends more than one (a
+   * source pair's two halves), in order, as its result or failure reports
+   * them: an accepted one stays accepted where a later one failed (O11).
+   * Absent for a step of one write.
+   */
+  readonly steps?: readonly CompositeStep[];
 }
 
 export interface ApplyResult {
@@ -495,6 +502,10 @@ async function run(context: OperationContext, plan: CurrentPlan, results: StepRe
   return { steps: results, error: record.error ?? cleanup, stop: record.error, cleanup, later: record.later, reached: progress.reached, beforeCancel: record.beforeCancel };
 }
 
+/** The component writes a whole step's result, plan or failure reports (O11); none for an instance step or one write. */
+const stepsOf = (step: PlannedStep, reported: { readonly steps?: readonly CompositeStep[] } | null | undefined): { steps?: readonly CompositeStep[] } =>
+  step.component === null && reported?.steps !== undefined ? { steps: reported.steps } : {};
+
 async function runSteps(
   context: OperationContext,
   plan: CurrentPlan,
@@ -510,9 +521,9 @@ async function runSteps(
     const failure = operationFailureOf(error);
     const step = results[index] as StepResult;
     // The operation's own planned value, where it settled one before failing (a live-prerequisite step included).
-    const progress = failure?.progress as { planned?: unknown } | null | undefined;
+    const progress = failure?.progress as { planned?: unknown; steps?: readonly CompositeStep[] } | null | undefined;
     const planned = progress !== null && progress !== undefined && "planned" in progress ? progress.planned : step.planned;
-    results[index] = { ...step, planned, outcome, error: failure?.code ?? "internal_error" };
+    results[index] = { ...step, planned, outcome, error: failure?.code ?? "internal_error", ...stepsOf(step, progress) };
     // The step keeps its own outcome and code; the record has the import's first cause.
     record.failure(failure?.code ?? "internal_error", failure?.phase ?? "delivery", false);
   };
@@ -528,7 +539,7 @@ async function runSteps(
       if (dryRun) {
         const planned = await dryRunSettingAfter(context, pending.affecting(step), ...args);
         const before = (results[index] as StepResult).unverified;
-        results[index] = { ...step, planned: planned.planned, outcome: "not_sent", error: null, unverified: [...before, ...planned.unverified] };
+        results[index] = { ...step, planned: planned.planned, outcome: "not_sent", error: null, unverified: [...before, ...planned.unverified], ...stepsOf(step, planned) };
         pending.add(step);
       } else {
         // A step that reads a prerequisite first waits for the heads sent before it to be announced (K36-9).
@@ -537,7 +548,7 @@ async function runSteps(
         announcements?.expect(isHead(step) ? writeAddressesOf(plan.model, step.setting, step.target) : []);
         // A required instance's step writes that instance alone (O11); others the whole write.
         const written = await writeSettingComponent(context, step.component, ...args).finally(() => announcements?.expect([]));
-        results[index] = { ...step, planned: written.planned, outcome: "accepted", error: null, unverified: [] };
+        results[index] = { ...step, planned: written.planned, outcome: "accepted", error: null, unverified: [], ...stepsOf(step, written) };
       }
     } catch (error) {
       // The failed step keeps its actual outcome (not sent, uncertain, rejected); later steps stay not sent.

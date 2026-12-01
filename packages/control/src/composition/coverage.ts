@@ -10,8 +10,8 @@ import type { SettingId } from "../catalog/settings.js";
 export const PHASES: readonly { readonly phase: number; readonly settings: readonly SettingId[] }[] = [
   // Structural controls before the values they reset.
   { phase: 1, settings: ["channel.stereo-link", "channel.pan-mode", "bus.type", "bus.pan-link"] },
-  // Input sources, then outputs: analog and USB, STREAMING and MONITOR, recorder tracks.
-  { phase: 2, settings: ["channel.source", "output.source", "bus.source", "recorder.source"] },
+  // Input sources, then outputs: analog and USB, STREAMING and MONITOR, recorder track pairs, one source for both halves of each.
+  { phase: 2, settings: ["channel.source", "output.source-pair", "bus.source-pair", "recorder.source-pair"] },
   // F18-IN: phantom and HI-Z, then analog gain, then Clip Safe; then source gains once each.
   { phase: 3, settings: ["input.phantom", "input.hi-z", "input.gain", "input.clip-safe", "source.gain"] },
   {
@@ -173,6 +173,10 @@ export const SCENE_EXTERNAL: ReadonlySet<number> = new Set([710, 711, 712, 713, 
 /** Settings outside CURRENT coverage (L3, L4, F12-I, F18 and runtime state), with the reason they are reported under. */
 export const EXCLUDED: Readonly<Partial<Record<SettingId, OmissionReason>>> = {
   "input.clip-safe-active": "not_writable",
+  // Each side's source alone: written only as one of its source pair, in phase 2.
+  "output.source": "not_writable",
+  "bus.source": "not_writable",
+  "recorder.source": "not_writable",
   "channel.cue": "excluded_by_scope",
   "bus.cue": "excluded_by_scope",
   "oscillator.on": "excluded_by_scope",

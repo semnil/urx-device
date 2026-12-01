@@ -1,11 +1,12 @@
 // Every target a setting has on a model, in canonical order (K36): channels
 // by C12 number, buses STEREO, MIX 1/2, FX 1/2, STREAMING, MONITOR 1/2, then
-// outputs; bands, jacks, tracks ascending; left before right. Enumerated from
-// the catalog rules, never from the device or the file.
+// outputs; bands, jacks, tracks and track pairs ascending; left before right.
+// Enumerated from the catalog rules, never from the device or the file.
 
 import { MONO_CHANNELS, STEREO_CHANNELS } from "../catalog/channels.js";
 import type { Model } from "../catalog/models.js";
 import type { SettingRule } from "../catalog/rules.js";
+import { trackPairs } from "../catalog/scene-recorder.js";
 
 const SIDES = ["left", "right"] as const;
 
@@ -81,10 +82,16 @@ export function targetsOf(rule: SettingRule, model: Model): object[] {
       return rule.known
         .filter((output) => rule.address[output]?.models.includes(model) === true)
         .flatMap((output) => SIDES.map((side) => ({ output, side })));
+    case "output-pair":
+      return rule.sides.known.filter((output) => rule.sides.address[output]?.models.includes(model) === true).map((output) => ({ output }));
+    case "bus-pair":
+      return buses(rule.sides.known, (bus) => rule.sides.address[bus] !== undefined).map((bus) => ({ bus }));
     case "device":
       return rule.models === undefined || rule.models.includes(model) ? [{}] : [];
     case "track":
       return rule.models.includes(model) ? Array.from({ length: rule.tracks }, (_, index) => ({ track: index + 1 })) : [];
+    case "track-pair":
+      return rule.tracks.models.includes(model) ? trackPairs(rule).map((_, index) => ({ pair: index + 1 })) : [];
     case "knob":
       return Array.from({ length: rule.banks }, (_, bank) => rule.knobs.map((knob) => ({ bank: bank + 1, knob }))).flat();
     case "recall-safe-row":

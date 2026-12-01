@@ -14,7 +14,7 @@ import type { OperationContext } from "./context.js";
 import { OperationFailureError } from "./failure.js";
 import type { Reading, WritePlan, WriteResult } from "./results.js";
 import type { StoredAddress, StoredValue } from "./rules.js";
-import { address, checkedStored, modelOf, readDecoded, readRawValue, readStored, refuse, targetOf, writeRaw, writeStoredAt } from "./setting-io.js";
+import { address, checkedStored, exclusive, keyOf, modelOf, readDecoded, readRawValue, readStored, refuse, targetOf, writeRaw, writeStoredAt } from "./setting-io.js";
 import type { ParameterAddress } from "./transport.js";
 
 /** A response the selection cannot be read from: no setting value is made up. */
@@ -56,31 +56,6 @@ function selectionValue(raw: I64Text): bigint | undefined {
 /** A selection as the unit answered it, or an invalid response. */
 function selectionOf(raw: I64Text): bigint {
   return selectionValue(raw) ?? invalidResponse();
-}
-
-/** The writes of a row's selection in progress, by connection (the transport's `connection`, or the transport) and address: each runs after the one before it ends. */
-const queues = new WeakMap<object, Map<string, Promise<unknown>>>();
-
-/** `run` once every earlier write of `at` on this connection has ended, whatever its outcome. */
-function exclusive<T>(context: OperationContext, at: ParameterAddress, run: () => Promise<T>): Promise<T> {
-  const connection = context.transport.connection ?? context.transport;
-  let byAddress = queues.get(connection);
-  if (byAddress === undefined) {
-    byAddress = new Map();
-    queues.set(connection, byAddress);
-  }
-  const key = `${at.paramId}:${at.x}:${at.y}`;
-  const before = byAddress.get(key) ?? Promise.resolve();
-  const result = before.then(run, run);
-  const settled = result.then(
-    () => undefined,
-    () => undefined,
-  );
-  byAddress.set(key, settled);
-  void settled.then(() => {
-    if (byAddress.get(key) === settled) byAddress.delete(key);
-  });
-  return result;
 }
 
 /** A column's reading: every bit set, none, or some. */
@@ -135,7 +110,7 @@ export const recallSafeItem = {
   async writeStored(context: OperationContext, target: unknown, given: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
     const { at } = resolveItem(context.model, target);
     const stored = checkedStored([{ at, kind: "numeric" }], given);
-    return exclusive(context, at, () => writeStoredAt(context, at, stored));
+    return exclusive(context, keyOf(at), () => writeStoredAt(context, at, stored));
   },
   /** The address and decoding of a stored selection (a settings file), as the read decodes it; no traffic. */
   locate(model: string, target: unknown): { at: ParameterAddress; text: boolean; decode: (raw: string) => "on" | "off" | "partial" | undefined } {
@@ -168,7 +143,7 @@ export const recallSafeItem = {
   async write(context: OperationContext, target: unknown, requested: "on" | "off"): Promise<WriteResult<"on" | "off">> {
     const { at, mask } = resolveItem(context.model, target);
     const value = requestedOf(requested);
-    return exclusive(context, at, async () => {
+    return exclusive(context, keyOf(at), async () => {
       const selection = selectionOf((await readRawValue(context, at)).raw);
       const next = value === "on" ? selection | mask : selection & ~mask & SELECTION_MAX;
       return writeRaw(context, at, `${next}`, { requested: value, planned: value });
@@ -214,7 +189,7 @@ export const recallSafeSelection = {
   async writeStored(context: OperationContext, target: unknown, given: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
     const at = resolveSelection(context.model, target);
     const stored = checkedStored([{ at, kind: "numeric" }], given);
-    return exclusive(context, at, () => writeStoredAt(context, at, stored));
+    return exclusive(context, keyOf(at), () => writeStoredAt(context, at, stored));
   },
   /** The address and decoding of a stored selection (a settings file); no traffic. */
   locate(model: string, target: unknown): { at: ParameterAddress; text: boolean; decode: (raw: string) => number | undefined } {
@@ -233,7 +208,7 @@ export const recallSafeSelection = {
   async write<V>(context: OperationContext, target: unknown, requested: V): Promise<WriteResult<V>> {
     const at = resolveSelection(context.model, target);
     const { raw, value } = selectionRequested(requested);
-    return exclusive(context, at, () => writeRaw(context, at, `${raw}`, { requested: value, planned: value }));
+    return exclusive(context, keyOf(at), () => writeRaw(context, at, `${raw}`, { requested: value, planned: value }));
   },
 };
 

@@ -150,8 +150,10 @@ export const settingDefinitions = frozen({
   "bus.delay.on": { readable: true, writable: true, rule: STREAM_DELAY_RULES["bus.delay.on"] },
   "bus.delay.time": { readable: true, writable: true, rule: STREAM_DELAY_RULES["bus.delay.time"] },
   "bus.delay.frame-rate": { readable: true, writable: true, rule: STREAM_DELAY_RULES["bus.delay.frame-rate"] },
-  "output.source": { readable: true, writable: true, rule: OUTPUT_SOURCE_RULES["output.source"] },
-  "bus.source": { readable: true, writable: true, rule: OUTPUT_SOURCE_RULES["bus.source"] },
+  "output.source": { readable: true, writable: false, rule: OUTPUT_SOURCE_RULES["output.source"] },
+  "bus.source": { readable: true, writable: false, rule: OUTPUT_SOURCE_RULES["bus.source"] },
+  "output.source-pair": { readable: true, writable: true, rule: OUTPUT_SOURCE_RULES["output.source-pair"] },
+  "bus.source-pair": { readable: true, writable: true, rule: OUTPUT_SOURCE_RULES["bus.source-pair"] },
   "bus.mono": { readable: true, writable: true, rule: MONITOR_RULES["bus.mono"] },
   "bus.cue-interrupt": { readable: true, writable: true, rule: MONITOR_RULES["bus.cue-interrupt"] },
   "output.level": { readable: true, writable: true, rule: MONITOR_RULES["output.level"] },
@@ -190,7 +192,8 @@ export const settingDefinitions = frozen({
   "recorder.state": { readable: true, writable: false, rule: SCENE_RECORDER_RULES["recorder.state"] },
   "recorder.card-present": { readable: true, writable: false, rule: SCENE_RECORDER_RULES["recorder.card-present"] },
   "recorder.track-count": { readable: true, writable: false, rule: SCENE_RECORDER_RULES["recorder.track-count"] },
-  "recorder.source": { readable: true, writable: true, rule: SCENE_RECORDER_RULES["recorder.source"] },
+  "recorder.source": { readable: true, writable: false, rule: SCENE_RECORDER_RULES["recorder.source"] },
+  "recorder.source-pair": { readable: true, writable: true, rule: SCENE_RECORDER_RULES["recorder.source-pair"] },
   "recall-safe.item": { readable: true, writable: true, rule: RECALL_SAFE_RULES["recall-safe.item"] },
   "recall-safe.selection": { readable: true, writable: true, rule: RECALL_SAFE_RULES["recall-safe.selection"] },
   "recall-safe.safe": { readable: true, writable: false, rule: RECALL_SAFE_RULES["recall-safe.safe"] },
@@ -307,6 +310,12 @@ export interface TrackTarget {
   readonly band?: never;
 }
 
+/** A recorder track pair 1…8: tracks 2p − 1 and 2p (F16-R). */
+export interface TrackPairTarget {
+  readonly pair: number;
+  readonly band?: never;
+}
+
 /** The recorder transport state (F16-R). */
 export type RecorderState = "stopped" | "playing" | "playback-paused" | "recording" | "record-standby" | "recording-paused";
 
@@ -340,6 +349,22 @@ export interface OutputSideTarget {
   readonly output: "main" | "line" | "usb-main-a" | "usb-main-b" | "usb-main-c" | "usb-sub";
   readonly side: "left" | "right";
   readonly band?: never;
+}
+
+/** A physical or USB output destination, both of its sides (F07-R). It takes no side. */
+export interface OutputPairTarget {
+  readonly output: "main" | "line" | "usb-main-a" | "usb-main-b" | "usb-main-c" | "usb-sub";
+  readonly side?: never;
+  readonly band?: never;
+}
+
+/** STREAMING or a MONITOR, both of its sides (F07-R, F08-M). It takes no side. */
+export interface BusPairTarget {
+  readonly bus: "stream" | "monitor-1" | "monitor-2";
+  readonly side?: never;
+  readonly band?: never;
+  readonly effect?: never;
+  readonly parameter?: never;
 }
 
 /** One output PEQ band of a bus (F07-P). It takes no side. */
@@ -565,6 +590,8 @@ export interface SettingTypes {
   "bus.delay.frame-rate": { target: BusTarget; value: string };
   "output.source": { target: OutputSideTarget; value: string };
   "bus.source": { target: BusSideTarget; value: string };
+  "output.source-pair": { target: OutputPairTarget; value: string };
+  "bus.source-pair": { target: BusPairTarget; value: string };
   "bus.mono": { target: BusTarget; value: boolean };
   "bus.cue-interrupt": { target: BusTarget; value: boolean };
   "output.level": { target: OutputTarget; value: number };
@@ -604,6 +631,7 @@ export interface SettingTypes {
   "recorder.card-present": { target: DeviceTarget; value: boolean };
   "recorder.track-count": { target: DeviceTarget; value: number };
   "recorder.source": { target: TrackTarget; value: string };
+  "recorder.source-pair": { target: TrackPairTarget; value: string };
   "recall-safe.item": { target: RecallSafeItemTarget; value: "on" | "off" | "partial"; input: "on" | "off" };
   "recall-safe.selection": { target: RecallSafeRowTarget; value: number };
   "recall-safe.safe": { target: RecallSafeRowTarget; value: boolean };
