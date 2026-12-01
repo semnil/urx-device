@@ -75,8 +75,13 @@ function pairSetting(value: SourcePairRule, halves: Halves) {
   const send = <P>(context: OperationContext, side: Resolved, raw: string, plan: WritePlan<P>) =>
     side.codec.text ? writeText(context, side.at, raw, plan) : writeRaw(context, side.at, raw, plan);
   const storedOf = (sides: readonly Resolved[]): readonly StoredAddress[] => sides.map((side) => ({ at: side.at, kind: storedKindOf(side.codec) }));
-  /** The queue a target's reads and writes take their turn in: both halves' addresses, so no read or write of the pair starts between another's two halves. */
-  const pairKey = (model: string, target: unknown): string => halves(model, target, false).map((side) => keyOf(side.at)).join("|");
+  /**
+   * The queue a pair's reads and writes take their turn in: both halves'
+   * addresses, so no read or write of the pair starts between another's two
+   * halves. Each operation resolves its halves, and a write its values, when
+   * it is called, and uses those for its key and its requests alike.
+   */
+  const pairKey = (sides: readonly { readonly at: ParameterAddress }[]): string => sides.map((side) => keyOf(side.at)).join("|");
   return {
     /** The target's read resolution without traffic: its refusal, if any. */
     check(model: string, target: unknown): void {
@@ -109,8 +114,8 @@ function pairSetting(value: SourcePairRule, halves: Halves) {
     },
     /** Both halves, left first, as one composite read (O12): the pair they form, or `split`, observed at the right half's read. */
     async read(context: OperationContext, target: unknown): Promise<Reading<string>> {
-      return exclusive(context, pairKey(context.model, target), async () => {
-        const sides = halves(context.model, target, false);
+      const sides = halves(context.model, target, false);
+      return exclusive(context, pairKey(sides), async () => {
         const lanes: Reading<unknown>[] = [];
         await eachComponent(context, HALVES, async (index) => {
           const side = sides[index] as Resolved;
@@ -123,8 +128,8 @@ function pairSetting(value: SourcePairRule, halves: Halves) {
     },
     /** The two values stored, as the unit returns them, whatever pair they form or not; failing whole as `read` does. */
     async readStored(context: OperationContext, target: unknown): Promise<readonly StoredValue[]> {
-      return exclusive(context, pairKey(context.model, target), async () => {
-        const addresses = storedOf(halves(context.model, target, true));
+      const addresses = storedOf(halves(context.model, target, true));
+      return exclusive(context, pairKey(addresses), async () => {
         const stored: StoredValue[] = [];
         await eachComponent(context, HALVES, async (index) => {
           const own = addresses[index] as StoredAddress;
@@ -142,13 +147,13 @@ function pairSetting(value: SourcePairRule, halves: Halves) {
      * and reported as `write` does.
      */
     async writeStored(context: OperationContext, target: unknown, given: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
-      return exclusive(context, pairKey(context.model, target), async () => {
-        const addresses = storedOf(halves(context.model, target, true));
-        const stored = checkedStored(addresses, given);
-        const lanes = halves(context.model, target, false).map((side, index) => side.codec.decode((stored[index] as StoredValue).value));
-        const token = tokenOf(context.model, lanes[0], lanes[1]);
-        if (token === value.split) refuse("unsupported_operation");
-        planOf(context.model, target, token);
+      const addresses = storedOf(halves(context.model, target, true));
+      const stored = checkedStored(addresses, given);
+      const lanes = halves(context.model, target, false).map((side, index) => side.codec.decode((stored[index] as StoredValue).value));
+      const token = tokenOf(context.model, lanes[0], lanes[1]);
+      if (token === value.split) refuse("unsupported_operation");
+      planOf(context.model, target, token);
+      return exclusive(context, pairKey(addresses), async () => {
         const steps: CompositeStep[] = HALVES.map((component, index) => {
           const value = (stored[index] as StoredValue).value;
           return { component, requested: value, planned: value, outcome: "not_sent" as const };
@@ -169,9 +174,9 @@ function pairSetting(value: SourcePairRule, halves: Halves) {
       return { requested: token, planned: token, steps };
     },
     async write(context: OperationContext, target: unknown, requested: string): Promise<WriteResult<string>> {
-      return exclusive(context, pairKey(context.model, target), async () => {
-        // One plan for the whole write: the halves, the raws sent, the steps and the results.
-        const { token, sides, raws, steps: planned } = planOf(context.model, target, requested);
+      // One plan for the whole write, made when it is called: the halves, the raws sent, the steps and the results.
+      const { token, sides, raws, steps: planned } = planOf(context.model, target, requested);
+      return exclusive(context, pairKey(sides), async () => {
         const plan = { requested: token, planned: token };
         const steps: CompositeStep[] = [...planned];
         for (const [index, side] of sides.entries()) {

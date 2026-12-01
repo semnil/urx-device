@@ -507,6 +507,34 @@ describe("source pairs (F07-R, F08-M, F16-R)", () => {
     expect(failing.calls.map(({ method }) => method)).toEqual(["setNumeric", "setNumeric"]);
   });
 
+  it("use the destination and the values given when called, whatever the caller changes while the call waits its turn", async () => {
+    const unit = new HeldHalves();
+    const on = () => new OperationContext(unit, "URX44");
+    await writeAny(on(), "output.source-pair", { output: "main" }, "mix-1");
+    const mix1 = await readStoredValues(on(), "output.source-pair", { output: "main" });
+    await writeAny(on(), "output.source-pair", { output: "main" }, "mix-2");
+    const mix2 = await readStoredValues(on(), "output.source-pair", { output: "main" });
+    const sent = unit.calls.length;
+    // Each call waits behind the one before it; the caller then points its target elsewhere and changes the values it gave.
+    const moving = { output: "main" };
+    const given = mix1.map((stored) => ({ ...stored }));
+    const calls = [
+      writeAny(on(), "output.source-pair", { output: "main" }, "stereo"),
+      writeAny(on(), "output.source-pair", moving, "mix-2"),
+      readAny(on(), "output.source-pair", moving),
+      readStoredValues(on(), "output.source-pair", moving),
+      writeStoredValues(on(), "output.source-pair", moving, given),
+    ];
+    moving.output = "line";
+    given[0] = { kind: "numeric", value: NONE };
+    (given[1] as { value: string }).value = NONE;
+    const [, , read, stored] = (await Promise.all(calls)) as [unknown, unknown, { value: string }, readonly unknown[]];
+    expect(unit.calls.slice(sent).every(({ address }) => address?.paramId === 730)).toBe(true);
+    expect(read.value).toBe("mix-2");
+    expect(stored).toEqual(mix2);
+    expect((await readAny(on(), "output.source-pair", { output: "main" })).value).toBe("mix-1");
+  });
+
   it("decode a settings file's two halves as the pair they form, and give no decoding of a notification of one half", () => {
     const chunk = (values: Record<number, (number | string)[]>): UrxfChunk => ({ name: "CURRENT", label: "", params: new Map(Object.entries(values).map(([id, each]) => [Number(id), each])) as unknown as UrxfChunk["params"] });
     const decode = (values: Record<number, (number | string)[]>, model: string, id: string, target: object) =>
