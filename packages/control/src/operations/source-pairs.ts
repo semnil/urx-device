@@ -5,8 +5,10 @@
 // operation whose steps are `left` and `right`: the accepted step kept, the
 // failed one reported, the rest unsent (O11). A read reads both halves as
 // one composite read (O12), failing whole on either, and names the pair they
-// form, or `split`. No pre-read, equality skip, corrective write, retry or
-// rollback; each half stays readable alone through its side setting.
+// form, or `split`. The reads and writes of one pair on one connection take
+// turns, so none starts between another's two halves. No pre-read, equality
+// skip, corrective write, retry or rollback; each half stays readable alone
+// through its side setting.
 
 import type { BusPairSettingRule, OutputPairSettingRule, SourcePair, SourcePairRule, TrackPairSettingRule } from "../catalog/rules.js";
 import { trackPairs } from "../catalog/scene-recorder.js";
@@ -16,6 +18,8 @@ import { busSideResolver, outputSideResolver, storedKindOf, trackResolver, type 
 import {
   checkedStored,
   eachComponent,
+  exclusive,
+  keyOf,
   modelOf,
   readDecoded,
   readStored,
@@ -71,6 +75,8 @@ function pairSetting(value: SourcePairRule, halves: Halves) {
   const send = <P>(context: OperationContext, side: Resolved, raw: string, plan: WritePlan<P>) =>
     side.codec.text ? writeText(context, side.at, raw, plan) : writeRaw(context, side.at, raw, plan);
   const storedOf = (sides: readonly Resolved[]): readonly StoredAddress[] => sides.map((side) => ({ at: side.at, kind: storedKindOf(side.codec) }));
+  /** The queue a target's reads and writes take their turn in: both halves' addresses, so no read or write of the pair starts between another's two halves. */
+  const pairKey = (model: string, target: unknown): string => halves(model, target, false).map((side) => keyOf(side.at)).join("|");
   return {
     /** The target's read resolution without traffic: its refusal, if any. */
     check(model: string, target: unknown): void {
@@ -103,25 +109,29 @@ function pairSetting(value: SourcePairRule, halves: Halves) {
     },
     /** Both halves, left first, as one composite read (O12): the pair they form, or `split`, observed at the right half's read. */
     async read(context: OperationContext, target: unknown): Promise<Reading<string>> {
-      const sides = halves(context.model, target, false);
-      const lanes: Reading<unknown>[] = [];
-      await eachComponent(context, HALVES, async (index) => {
-        const side = sides[index] as Resolved;
-        const decode = (raw: string) => side.codec.decode(raw);
-        lanes.push(await (side.codec.text ? readTextDecoded(context, side.at, decode) : readDecoded(context, side.at, decode)));
+      return exclusive(context, pairKey(context.model, target), async () => {
+        const sides = halves(context.model, target, false);
+        const lanes: Reading<unknown>[] = [];
+        await eachComponent(context, HALVES, async (index) => {
+          const side = sides[index] as Resolved;
+          const decode = (raw: string) => side.codec.decode(raw);
+          lanes.push(await (side.codec.text ? readTextDecoded(context, side.at, decode) : readDecoded(context, side.at, decode)));
+        });
+        const [left, right] = lanes as [Reading<unknown>, Reading<unknown>];
+        return { value: tokenOf(context.model, left.value, right.value), observedAt: right.observedAt };
       });
-      const [left, right] = lanes as [Reading<unknown>, Reading<unknown>];
-      return { value: tokenOf(context.model, left.value, right.value), observedAt: right.observedAt };
     },
     /** The two values stored, as the unit returns them, whatever pair they form or not; failing whole as `read` does. */
     async readStored(context: OperationContext, target: unknown): Promise<readonly StoredValue[]> {
-      const addresses = storedOf(halves(context.model, target, true));
-      const stored: StoredValue[] = [];
-      await eachComponent(context, HALVES, async (index) => {
-        const own = addresses[index] as StoredAddress;
-        stored.push(await readStored(context, own.at, own.kind));
+      return exclusive(context, pairKey(context.model, target), async () => {
+        const addresses = storedOf(halves(context.model, target, true));
+        const stored: StoredValue[] = [];
+        await eachComponent(context, HALVES, async (index) => {
+          const own = addresses[index] as StoredAddress;
+          stored.push(await readStored(context, own.at, own.kind));
+        });
+        return Object.freeze(stored);
       });
-      return Object.freeze(stored);
     },
     /**
      * The two values of `stored`, checked and copied before any request, and
@@ -132,44 +142,48 @@ function pairSetting(value: SourcePairRule, halves: Halves) {
      * and reported as `write` does.
      */
     async writeStored(context: OperationContext, target: unknown, given: readonly StoredValue[]): Promise<WriteResult<readonly StoredValue[]>> {
-      const addresses = storedOf(halves(context.model, target, true));
-      const stored = checkedStored(addresses, given);
-      const lanes = halves(context.model, target, false).map((side, index) => side.codec.decode((stored[index] as StoredValue).value));
-      const token = tokenOf(context.model, lanes[0], lanes[1]);
-      if (token === value.split) refuse("unsupported_operation");
-      planOf(context.model, target, token);
-      const steps: CompositeStep[] = HALVES.map((component, index) => {
-        const value = (stored[index] as StoredValue).value;
-        return { component, requested: value, planned: value, outcome: "not_sent" as const };
-      });
-      for (const [index, own] of addresses.entries()) {
-        try {
-          await writeStoredAt(context, own.at, stored, index);
-          steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
-        } catch (error) {
-          throw stepFailure(error, steps, index, { requested: stored, planned: stored });
+      return exclusive(context, pairKey(context.model, target), async () => {
+        const addresses = storedOf(halves(context.model, target, true));
+        const stored = checkedStored(addresses, given);
+        const lanes = halves(context.model, target, false).map((side, index) => side.codec.decode((stored[index] as StoredValue).value));
+        const token = tokenOf(context.model, lanes[0], lanes[1]);
+        if (token === value.split) refuse("unsupported_operation");
+        planOf(context.model, target, token);
+        const steps: CompositeStep[] = HALVES.map((component, index) => {
+          const value = (stored[index] as StoredValue).value;
+          return { component, requested: value, planned: value, outcome: "not_sent" as const };
+        });
+        for (const [index, own] of addresses.entries()) {
+          try {
+            await writeStoredAt(context, own.at, stored, index);
+            steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
+          } catch (error) {
+            throw stepFailure(error, steps, index, { requested: stored, planned: stored });
+          }
         }
-      }
-      return { requested: stored, planned: stored, outcome: "accepted", steps };
+        return { requested: stored, planned: stored, outcome: "accepted", steps };
+      });
     },
     plan(model: string, target: unknown, requested: string): WritePlan<string> {
       const { token, steps } = planOf(model, target, requested);
       return { requested: token, planned: token, steps };
     },
     async write(context: OperationContext, target: unknown, requested: string): Promise<WriteResult<string>> {
-      // One plan for the whole write: the halves, the raws sent, the steps and the results.
-      const { token, sides, raws, steps: planned } = planOf(context.model, target, requested);
-      const plan = { requested: token, planned: token };
-      const steps: CompositeStep[] = [...planned];
-      for (const [index, side] of sides.entries()) {
-        try {
-          await send(context, side, raws[index] as string, plan);
-          steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
-        } catch (error) {
-          throw stepFailure(error, steps, index, plan);
+      return exclusive(context, pairKey(context.model, target), async () => {
+        // One plan for the whole write: the halves, the raws sent, the steps and the results.
+        const { token, sides, raws, steps: planned } = planOf(context.model, target, requested);
+        const plan = { requested: token, planned: token };
+        const steps: CompositeStep[] = [...planned];
+        for (const [index, side] of sides.entries()) {
+          try {
+            await send(context, side, raws[index] as string, plan);
+            steps[index] = { ...(steps[index] as CompositeStep), outcome: "accepted" };
+          } catch (error) {
+            throw stepFailure(error, steps, index, plan);
+          }
         }
-      }
-      return { ...plan, outcome: "accepted", steps };
+        return { ...plan, outcome: "accepted", steps };
+      });
     },
   };
 }

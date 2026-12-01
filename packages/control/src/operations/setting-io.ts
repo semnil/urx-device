@@ -48,6 +48,43 @@ export function address(paramId: number, y: number): ParameterAddress {
   return { paramId, x: "0", y: `${y}` };
 }
 
+/** The key `exclusive` queues the operations of one address under. */
+export function keyOf(at: ParameterAddress): string {
+  return `${at.paramId}:${at.x}:${at.y}`;
+}
+
+/**
+ * The operations in progress, by connection (the transport's `connection`,
+ * or the transport) and key: each runs after the one before it ends.
+ */
+const queues = new WeakMap<object, Map<string, Promise<unknown>>>();
+
+/**
+ * `run` once every earlier operation queued under `key` on this connection
+ * has ended, whatever its outcome: one Recall Safe row's writes (its
+ * selection is read and written whole), and one source pair's reads and
+ * writes (its two halves are one value). It sends nothing of its own.
+ */
+export function exclusive<T>(context: OperationContext, key: string, run: () => Promise<T>): Promise<T> {
+  const connection = context.transport.connection ?? context.transport;
+  let byKey = queues.get(connection);
+  if (byKey === undefined) {
+    byKey = new Map();
+    queues.set(connection, byKey);
+  }
+  const before = byKey.get(key) ?? Promise.resolve();
+  const result = before.then(run, run);
+  const settled = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  byKey.set(key, settled);
+  void settled.then(() => {
+    if (byKey.get(key) === settled) byKey.delete(key);
+  });
+  return result;
+}
+
 /** The value of a read and its receipt time, or the failure it reports. */
 async function readValue<T>(
   context: OperationContext,

@@ -26,7 +26,37 @@ import {
   type ReadArgs,
   type WriteArgs,
 } from "../src/operations/registry.js";
+import type { ParameterAddress, TransportRequest } from "../src/operations/transport.js";
 import { FakeTransport } from "./fake-transport.js";
+
+/** A unit that holds what each address was last written: reads answer what it holds now, writes take effect in the order they arrive. */
+class HeldHalves extends FakeTransport {
+  readonly held = new Map<string, string>();
+  override getNumeric(address: ParameterAddress, request: TransportRequest): Promise<unknown> {
+    this.script("getNumeric", read(this.held.get(`${address.paramId}:${address.y}`) ?? "0"));
+    return super.getNumeric(address, request);
+  }
+  override setNumeric(address: ParameterAddress, value: string, request: TransportRequest): Promise<unknown> {
+    this.held.set(`${address.paramId}:${address.y}`, value);
+    this.script("setNumeric", accepted);
+    return super.setNumeric(address, value, request);
+  }
+}
+
+/** One adapter of several over `unit`'s connection: its requests reach `unit`, and it names the connection. */
+class SharedAdapter extends FakeTransport {
+  readonly #unit: HeldHalves;
+  constructor(unit: HeldHalves, readonly connection: object) {
+    super();
+    this.#unit = unit;
+  }
+  override getNumeric(address: ParameterAddress, request: TransportRequest): Promise<unknown> {
+    return this.#unit.getNumeric(address, request);
+  }
+  override setNumeric(address: ParameterAddress, value: string, request: TransportRequest): Promise<unknown> {
+    return this.#unit.setNumeric(address, value, request);
+  }
+}
 
 const read = (value: string) => ({ kind: "success", value, evidence: { state: "read" } });
 const accepted = { kind: "success", value: null, evidence: { state: "accepted" } };
@@ -419,6 +449,62 @@ describe("source pairs (F07-R, F08-M, F16-R)", () => {
     const broken = new FakeTransport().script("getNumeric", read("256"), rejected);
     const readFailure = await failed(readStoredValues(new OperationContext(broken, "URX44"), "recorder.source-pair", { pair: 1 }));
     expect([readFailure?.code, readFailure?.progress]).toEqual(["device_rejected", { failedComponent: "right" }]);
+  });
+
+  it("let one pair's reads and writes on one connection take turns, so none lands between another's two halves", async () => {
+    const target = { output: "main" } as const;
+    const unit = new HeldHalves();
+    const on = () => new OperationContext(unit, "URX44");
+    // Two writes started together: the second starts after the first's right half.
+    await Promise.all([writeAny(on(), "output.source-pair", target, "mix-1"), writeAny(on(), "output.source-pair", target, "mix-2")]);
+    expect((await readAny(on(), "output.source-pair", target)).value).toBe("mix-2");
+    const [first, second] = [unit.calls.slice(0, 2), unit.calls.slice(2, 4)].map((halves) => halves.map(({ method, address }) => [method, address]));
+    expect(first).toEqual(second);
+    expect(first).toEqual([
+      ["setNumeric", at(730, 0)],
+      ["setNumeric", at(730, 1)],
+    ]);
+    // A read started with a write reads the pair before or after it, never one half of each; a stored write back takes its turn too.
+    const before = await readStoredValues(on(), "output.source-pair", target);
+    const [during] = await Promise.all([readAny(on(), "output.source-pair", target), writeAny(on(), "output.source-pair", target, "stereo")]);
+    expect(during.value).toBe("mix-2");
+    const [, after] = await Promise.all([writeStoredValues(on(), "output.source-pair", target, before), readAny(on(), "output.source-pair", target)]);
+    expect(after.value).toBe("mix-2");
+    const [storedDuring] = await Promise.all([readStoredValues(on(), "output.source-pair", target), writeAny(on(), "output.source-pair", target, "mix-1")]);
+    expect(storedDuring).toEqual(before);
+    const [, storedAfter] = await Promise.all([writeAny(on(), "output.source-pair", target, "mix-2"), readStoredValues(on(), "output.source-pair", target)]);
+    expect(storedAfter).toEqual(before);
+    await writeAny(on(), "output.source-pair", target, "mix-1");
+    const mix1 = await readStoredValues(on(), "output.source-pair", target);
+    const sent = unit.calls.length;
+    await Promise.all([writeStoredValues(on(), "output.source-pair", target, mix1), writeStoredValues(on(), "output.source-pair", target, before)]);
+    expect(unit.calls.slice(sent).map(({ address, value }) => [address, value])).toEqual([
+      [at(730, 0), mix1[0]?.value],
+      [at(730, 1), mix1[1]?.value],
+      [at(730, 0), before[0]?.value],
+      [at(730, 1), before[1]?.value],
+    ]);
+    expect((await readAny(on(), "output.source-pair", target)).value).toBe("mix-2");
+    // Adapters that name one connection share its turns; another connection does not wait.
+    const connection = {};
+    const shared = new HeldHalves();
+    await Promise.all(
+      (["mix-1", "mix-2"] as const).map((token) => writeAny(new OperationContext(new SharedAdapter(shared, connection), "URX44"), "output.source-pair", target, token)),
+    );
+    expect((await readAny(new OperationContext(shared, "URX44"), "output.source-pair", target)).value).toBe("mix-2");
+    // A failed operation does not hold the next one back.
+    const failing = new FakeTransport().script("setNumeric", rejected);
+    await Promise.all([
+      failed(writeAny(new OperationContext(failing, "URX44"), "output.source-pair", target, "mix-1")),
+      writeAny(new OperationContext(failing, "URX44"), "output.source-pair", target, "mix-2").then(
+        () => "accepted",
+        () => "failed",
+      ),
+    ]).then(([failure, next]) => {
+      expect(failure?.code).toBe("device_rejected");
+      expect(next).toBe("failed");
+    });
+    expect(failing.calls.map(({ method }) => method)).toEqual(["setNumeric", "setNumeric"]);
   });
 
   it("decode a settings file's two halves as the pair they form, and give no decoding of a notification of one half", () => {
