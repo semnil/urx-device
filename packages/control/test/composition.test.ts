@@ -2365,6 +2365,45 @@ describe("CURRENT Insert-FX parameters (F18-X-A, F18-N-A)", () => {
     }
   });
 
+  it("hold a MIX name's turn across its two instance steps, so a write on the same connection waits for both (O11)", async () => {
+    for (const model of models) {
+      const plan = planCurrent(synthesize(model), model);
+      const mix1 = { ...plan, steps: plan.steps.filter((s) => s.setting === "bus.name" && (s.target as { bus: string }).bus === "mix-1"), omissions: [] };
+      // The first instance write starts another write of the same name on the same connection.
+      class Unit extends FakeTransport {
+        onFirst: (() => void) | undefined;
+        override getNumeric(address: { paramId: number; x: string; y: string }, request: Parameters<FakeTransport["getNumeric"]>[1]): Promise<unknown> {
+          const value = ({ 895: "0", 766: "48000" } as Record<number, string>)[address.paramId] ?? "0";
+          this.calls.push({ method: "getNumeric", address: address as never, ticket: request.requestTicket });
+          return Promise.resolve({ kind: "success", value, evidence: { state: "read" } });
+        }
+        override setText(address: { paramId: number; x: string; y: string }, value: string, request: Parameters<FakeTransport["setText"]>[2]): Promise<unknown> {
+          this.calls.push({ method: "setText", address: address as never, value, ticket: request.requestTicket });
+          const start = this.onFirst;
+          this.onFirst = undefined;
+          start?.();
+          return Promise.resolve({ kind: "success", value: null, evidence: { state: "accepted" } });
+        }
+      }
+      const unit = new Unit();
+      let other: Promise<unknown> | undefined;
+      unit.onFirst = () => {
+        other = writeSetting(new OperationContext(unit, model), ...(["bus.name", { bus: "mix-1" }, "ZZ"] as unknown as WriteArgs));
+      };
+      const context = new OperationContext(unit, model);
+      const guard = await ConsoleLockGuard.open(context);
+      const result = await applyCurrent(context, mix1, { guard });
+      await guard.release();
+      await other;
+      expect(result.error, model).toBeNull();
+      const own = String(mix1.steps[0]?.requested);
+      expect(
+        unit.calls.filter((c) => c.method === "setText").map((c) => `${c.address.y} ${String(c.value)}`),
+        model,
+      ).toEqual([`0 ${own}`, `1 ${own}`, "0 ZZ", "1 ZZ"]);
+    }
+  });
+
   it("refuse a file whose selected layouts conflict on one engine, or whose selected layout has a missing or invalid value", () => {
     const refusal = (model: Model, overrides: Record<string, number | string>) => {
       try {

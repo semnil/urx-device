@@ -448,6 +448,14 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
    * the plan are taken when the operation is called.
    */
   const instancesKey = (addresses: readonly ParameterAddress[]): string => addresses.map(keyOf).join("|");
+  /** The instances a write of `target` sends to, or none where the write refuses it; no traffic. */
+  const writtenInstances = (model: string, target: unknown): readonly ParameterAddress[] => {
+    try {
+      return sends(resolve(model, target, true));
+    } catch {
+      return [];
+    }
+  };
   return {
     /** The target's read resolution without traffic: its refusal, if any. */
     check(model: string, target: unknown): void {
@@ -542,11 +550,17 @@ function handler<V, I = V>(resolve: (model: string, target: unknown, write: bool
     },
     read(context: OperationContext, target: unknown): Promise<Reading<V>> {
       const { at, codec } = resolve(context.model, target, false);
-      if (codec.name === true) {
-        return readName(context, at) as Promise<Reading<V>>;
-      }
-      const decode = (raw: string) => codec.decode(raw) as V | undefined;
-      return codec.text ? readTextDecoded(context, at, decode) : readDecoded(context, at, decode);
+      const readOnce = (): Promise<Reading<V>> => {
+        if (codec.name === true) {
+          return readName(context, at) as Promise<Reading<V>>;
+        }
+        const decode = (raw: string) => codec.decode(raw) as V | undefined;
+        return codec.text ? readTextDecoded(context, at, decode) : readDecoded(context, at, decode);
+      };
+      // A setting written at several instances is read in its turn, so a read called after a write does not
+      // overtake it. Its one read is unchanged; a target the write refuses is read at once, as before.
+      const instances = writtenInstances(context.model, target);
+      return instances.length < 2 ? readOnce() : exclusive(context, instancesKey(instances), readOnce);
     },
     plan(model: string, target: unknown, requested: I): WritePlan<I> {
       const { requested: r, planned: p, sends: addresses } = planned(model, target, requested);

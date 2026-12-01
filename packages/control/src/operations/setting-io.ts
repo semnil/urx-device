@@ -69,6 +69,8 @@ const queues = new WeakMap<object, Map<string, Promise<unknown>>>();
  * sends nothing of its own.
  */
 export function exclusive<T>(context: OperationContext, key: string, run: () => Promise<T>): Promise<T> {
+  // An operation that holds the turn (`holdTurn`) runs its own requests under it at once.
+  if (held.get(context)?.has(key) === true) return run();
   const connection = context.transport.connection ?? context.transport;
   let byKey = queues.get(connection);
   if (byKey === undefined) {
@@ -86,6 +88,35 @@ export function exclusive<T>(context: OperationContext, key: string, run: () => 
     if (byKey.get(key) === settled) byKey.delete(key);
   });
   return result;
+}
+
+/** The keys each operation's context holds the turn of (`holdTurn`). */
+const held = new WeakMap<OperationContext, Set<string>>();
+
+/**
+ * Takes the turn under `key` on this connection for an operation that sends
+ * several requests of one value as separate calls (a CURRENT import's
+ * instance steps), once every earlier operation under it has ended: until the
+ * returned release is called, the operation's own calls under `key` run at
+ * once, and every other operation under it waits.
+ */
+export function holdTurn(context: OperationContext, key: string): Promise<() => void> {
+  return new Promise((taken) => {
+    void exclusive(
+      context,
+      key,
+      () =>
+        new Promise<void>((released) => {
+          const keys = held.get(context) ?? new Set<string>();
+          held.set(context, keys);
+          keys.add(key);
+          taken(() => {
+            keys.delete(key);
+            released();
+          });
+        }),
+    );
+  });
 }
 
 /** The value of a read and its receipt time, or the failure it reports. */

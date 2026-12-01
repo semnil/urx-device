@@ -21,6 +21,7 @@ import { OperationFailureError, operationFailureOf } from "../operations/failure
 import { cleanupFailureOf } from "../operations/lifecycle.js";
 import { DEVICE_RULES } from "../catalog/device.js";
 import { dryRunSettingAfter, readSetting, writeAddressesOf, writeSettingComponent, type WriteArgs } from "../operations/registry.js";
+import { holdTurn, keyOf } from "../operations/setting-io.js";
 import type { SettingId } from "../catalog/settings.js";
 import { codecOf } from "../operations/rules.js";
 import type { CompositeStep, UnverifiedCondition, WriteOutcome } from "../operations/results.js";
@@ -502,6 +503,9 @@ async function run(context: OperationContext, plan: CurrentPlan, results: StepRe
   return { steps: results, error: record.error ?? cleanup, stop: record.error, cleanup, later: record.later, reached: progress.reached, beforeCancel: record.beforeCancel };
 }
 
+/** The setting and target an instance step writes one instance of: its group of instance steps (O11). */
+const instanceGroup = (step: PlannedStep): string => `${step.setting} ${JSON.stringify(step.target)}`;
+
 /** The component writes a whole step's result, plan or failure reports (O11); none for an instance step or one write. */
 const stepsOf = (step: PlannedStep, reported: { readonly steps?: readonly CompositeStep[] } | null | undefined): { steps?: readonly CompositeStep[] } =>
   step.component === null && reported?.steps !== undefined ? { steps: reported.steps } : {};
@@ -527,34 +531,54 @@ async function runSteps(
     // The step keeps its own outcome and code; the record has the import's first cause.
     record.failure(failure?.code ?? "internal_error", failure?.phase ?? "delivery", false);
   };
+  // A setting written at several instances holds its turn on the connection from its first instance step to its
+  // last, so no other operation's write lands between them (O11).
+  const releases = new Map<string, () => void>();
+  const lastInstance = new Map<string, number>();
   for (const [index, step] of plan.steps.entries()) {
-    progress.reached = index + 1;
-    const args = [step.setting, step.target, step.requested] as unknown as WriteArgs;
-    // A dry run sends no write, so it checks the stop itself before each step.
-    const stop = dryRun ? context.stopping : undefined;
-    if (stop !== undefined) {
-      return failWith(index, new OperationFailureError({ code: stop, phase: "admission", progress: null }), "not_sent");
-    }
-    try {
-      if (dryRun) {
-        const planned = await dryRunSettingAfter(context, pending.affecting(step), ...args);
-        const before = (results[index] as StepResult).unverified;
-        results[index] = { ...step, planned: planned.planned, outcome: "not_sent", error: null, unverified: [...before, ...planned.unverified], ...stepsOf(step, planned) };
-        pending.add(step);
-      } else {
-        // A step that reads a prerequisite first waits for the heads sent before it to be announced (K36-9).
-        if (DEPENDENTS.has(step.setting)) await announcements?.settle();
-        // A head's write is noted at its send boundary, after any read it makes first.
-        announcements?.expect(isHead(step) ? writeAddressesOf(plan.model, step.setting, step.target) : []);
-        // A required instance's step writes that instance alone (O11); others the whole write.
-        const written = await writeSettingComponent(context, step.component, ...args).finally(() => announcements?.expect([]));
-        results[index] = { ...step, planned: written.planned, outcome: "accepted", error: null, unverified: [], ...stepsOf(step, written) };
+    if (step.component?.startsWith("instance-") === true) lastInstance.set(instanceGroup(step), index);
+  }
+  try {
+    for (const [index, step] of plan.steps.entries()) {
+      progress.reached = index + 1;
+      const args = [step.setting, step.target, step.requested] as unknown as WriteArgs;
+      // A dry run sends no write, so it checks the stop itself before each step.
+      const stop = dryRun ? context.stopping : undefined;
+      if (stop !== undefined) {
+        return failWith(index, new OperationFailureError({ code: stop, phase: "admission", progress: null }), "not_sent");
       }
-    } catch (error) {
-      // The failed step keeps its actual outcome (not sent, uncertain, rejected); later steps stay not sent.
-      const progress = operationFailureOf(error)?.progress as { outcome?: WriteOutcome } | null | undefined;
-      return failWith(index, error, progress?.outcome ?? "not_sent");
+      try {
+        if (dryRun) {
+          const planned = await dryRunSettingAfter(context, pending.affecting(step), ...args);
+          const before = (results[index] as StepResult).unverified;
+          results[index] = { ...step, planned: planned.planned, outcome: "not_sent", error: null, unverified: [...before, ...planned.unverified], ...stepsOf(step, planned) };
+          pending.add(step);
+        } else {
+          // A step that reads a prerequisite first waits for the heads sent before it to be announced (K36-9).
+          if (DEPENDENTS.has(step.setting)) await announcements?.settle();
+          // A head's write is noted at its send boundary, after any read it makes first.
+          announcements?.expect(isHead(step) ? writeAddressesOf(plan.model, step.setting, step.target) : []);
+          // A required instance's step writes that instance alone (O11); others the whole write.
+          const group = step.component?.startsWith("instance-") === true ? instanceGroup(step) : null;
+          if (group !== null && !releases.has(group)) {
+            releases.set(group, await holdTurn(context, writeAddressesOf(plan.model, step.setting, step.target).map(keyOf).join("|")));
+          }
+          const written = await writeSettingComponent(context, step.component, ...args).finally(() => announcements?.expect([]));
+          if (group !== null && lastInstance.get(group) === index) {
+            releases.get(group)?.();
+            releases.delete(group);
+          }
+          results[index] = { ...step, planned: written.planned, outcome: "accepted", error: null, unverified: [], ...stepsOf(step, written) };
+        }
+      } catch (error) {
+        // The failed step keeps its actual outcome (not sent, uncertain, rejected); later steps stay not sent.
+        const progress = operationFailureOf(error)?.progress as { outcome?: WriteOutcome } | null | undefined;
+        return failWith(index, error, progress?.outcome ?? "not_sent");
+      }
     }
+  } finally {
+    // A turn still held (a failure or a stop before a group's last instance) passes on to the next operation.
+    for (const release of releases.values()) release();
   }
   // E3: a stop recorded while the last step was in flight (an interruption, a lock, a lost connection) is the
   // import's first event, the steps keeping their actual outcomes. Otherwise an execution's result is settled

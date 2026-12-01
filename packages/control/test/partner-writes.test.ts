@@ -12,12 +12,14 @@ import { OperationContext } from "../src/operations/context.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import {
   previewSetting,
+  readSetting,
   readStoredValues,
   writeAddressesOf,
   writeComponentsOf,
   writeSetting,
   writeSettingComponent,
   writeStoredValues,
+  type ReadArgs,
   type WriteArgs,
 } from "../src/operations/registry.js";
 import { FakeTransport } from "./fake-transport.js";
@@ -200,6 +202,21 @@ describe("F03-G writes whose partner follows natively", () => {
         [text ? "getName" : "getNumeric", at[1]],
         [method, at[0]],
         [method, at[1]],
+      ]);
+    }
+  });
+
+  it("read a MIX name or color after a write started before it, not ahead of the write's instances", async () => {
+    for (const [id, target, value, paramId, ys, , method] of TWO_INSTANCES) {
+      const text = method === "setText";
+      const transport = new FakeTransport()
+        .script(method, accepted, accepted)
+        .script(text ? "getName" : "getNumeric", text ? { kind: "success", value: { kind: "text", value: "AB" }, evidence: { state: "read" } } : { kind: "success", value: "6", evidence: { state: "read" } });
+      await Promise.all([writeAny(new OperationContext(transport, "URX44"), id, target, value), readSetting(new OperationContext(transport, "URX44"), ...([id, target] as unknown as ReadArgs))]);
+      expect(transport.calls.map((call) => [call.method, call.address]), id).toEqual([
+        [method, { paramId, x: "0", y: `${ys[0]}` }],
+        [method, { paramId, x: "0", y: `${ys[1]}` }],
+        [text ? "getName" : "getNumeric", { paramId, x: "0", y: `${ys[0]}` }],
       ]);
     }
   });
