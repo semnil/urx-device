@@ -2,7 +2,7 @@
 // actual raw value without rounding or clamping; writes validate, then
 // quantize, then encode exactly.
 
-import { compare, constant, divide, exactOfNumber, integer, multiply, nearestUnits, toNumber, type Exact } from "./decimal.js";
+import { add, compare, constant, divide, exactOfNumber, integer, multiply, nearestUnits, toNumber, type Exact } from "./decimal.js";
 import { formatI64, parseI64, type I64Text } from "./i64.js";
 
 /**
@@ -90,20 +90,20 @@ export function decodeInteger(raw: I64Text, min: number, max: number): number | 
 
 /**
  * The index of the stop nearest to `requested`, the stops given in units of
- * 1 / `scale` and increasing; a tie goes to the lower stop. Compared with each
- * exact midpoint, so decimal steps carry no binary noise.
+ * 1 / `scale` and increasing; a tie goes to the lower stop. Binary search compares
+ * exact midpoints, so decimal steps carry no binary noise.
  */
 export function nearestStopIndexExact(stops: readonly number[], scale: number, requested: Exact): number {
-  const twice = multiply(constant(scale), integer(2n));
-  let index = 0;
-  while (index + 1 < stops.length) {
-    const midpoint = divide(constant((stops[index] as number) + (stops[index + 1] as number)), twice);
-    if (compare(requested, midpoint) <= 0) {
-      break;
-    }
-    index += 1;
+  const scaled = multiply(requested, multiply(constant(scale), integer(2n)));
+  let low = 0;
+  let high = Math.max(0, stops.length - 1);
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    const sum = add(constant(stops[mid] as number), constant(stops[mid + 1] as number));
+    if (compare(scaled, sum) <= 0) high = mid;
+    else low = mid + 1;
   }
-  return index;
+  return low;
 }
 
 /** `nearestStopIndexExact` for a finite number, read as the decimal it prints as. */
