@@ -5,7 +5,7 @@
 // a lock notification, or an invalid lock notification latches a stop that
 // never clears; the setting writes of every operation attached to the guard
 // are then refused at the send boundary and the attached operations
-// cancelled.
+// cancelled. Once its release starts, the guard latches nothing.
 // No polling, unlock, bypass or password access; it reads nothing else.
 
 import { marksOf, OperationFailureError, operationFailureOf, type OperationCause, type OperationFailure } from "./failure.js";
@@ -33,6 +33,8 @@ export class ConsoleLockGuard implements WriteGuard {
   /** When the guard latched its stop (`nextMoment`). */
   #stopAt: number | undefined;
   #released: Promise<void> | undefined;
+  /** Set as the release starts, before it lets go of the subscription: from then on the guard latches nothing. */
+  #releasing = false;
 
   private constructor(transport: Transport, operation: TransportOperation) {
     this.#transport = transport;
@@ -101,7 +103,9 @@ export class ConsoleLockGuard implements WriteGuard {
    * failure is the failure's `later` (E3), whatever its code; a read the stop
    * cancelled has none, and a lock the guard found is its own `stop`.
    * A context on another connection than the guard's is refused before any
-   * request: the lock it observes would not be that connection's.
+   * request: the lock it observes would not be that connection's. A guard
+   * released before the lock read, or while it was in flight, observes no
+   * lock: the operation is refused alike, before or after that read.
    * The returned function detaches the context once its operation is done.
    */
   async begin(context: OperationContext): Promise<() => void> {
@@ -151,6 +155,12 @@ export class ConsoleLockGuard implements WriteGuard {
       // Nothing had stopped this context: the read's own failure, or the guard's stop latched before it was attached.
       throw ordered(context, failure, [read?.at ?? this.#stopAt ?? nextMoment()]);
     }
+    // A guard released while the lock was read observes no lock any more, whatever the read returned: refused as
+    // one released before it. A stop latched before the release stays the cause, above.
+    if (this.#released !== undefined) {
+      detach();
+      throw ordered(context, { code: "internal_error", phase: "preparation", progress: null }, [nextMoment()]);
+    }
     return detach;
   }
 
@@ -161,6 +171,7 @@ export class ConsoleLockGuard implements WriteGuard {
    */
   release(): Promise<void> {
     this.#released ??= (async () => {
+      this.#releasing = true;
       this.#attached.clear();
       let failure: unknown;
       try {
@@ -199,8 +210,9 @@ export class ConsoleLockGuard implements WriteGuard {
     }
   }
 
+  /** Latches `cause` unless a stop is latched or the guard is released: a released guard observes no lock. */
   #latch(cause: OperationCause): void {
-    if (this.#stop !== undefined) {
+    if (this.#stop !== undefined || this.#releasing) {
       return;
     }
     this.#stop = cause;
