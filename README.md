@@ -31,7 +31,7 @@ cargo test --workspace --locked
 
 ## Versioning
 
-The root `package.json` `version` is the only version. The control package and the transport crate carry none of their own (Cargo reads the crate as `0.0.0`), and `pnpm version:check` fails when either of them carries one again.
+The root `package.json` `version` is the only version. The control package and the transport crate carry none of their own (Cargo reads the crate as `0.0.0`), and `pnpm version:check` fails when either of them carries one again. Once CI passes on the merge of a pull request that changed that version, `.github/workflows/tag-release.yml` tags the merge commit `vX.Y.Z`.
 
 ## Contributing
 

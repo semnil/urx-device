@@ -31,7 +31,7 @@ cargo test --workspace --locked
 
 ## 版
 
-版はルートの `package.json` の `version` だけ。制御パッケージと transport クレートは自分の版を持たず（Cargo はこのクレートを `0.0.0` として読む）、どちらかがまた版を持つと `pnpm version:check` が失敗する。
+版はルートの `package.json` の `version` だけ。制御パッケージと transport クレートは自分の版を持たず（Cargo はこのクレートを `0.0.0` として読む）、どちらかがまた版を持つと `pnpm version:check` が失敗する。この版を変えたプルリクエストをマージし、そのマージコミットで CI が通ると、`.github/workflows/tag-release.yml` がそのマージコミットにタグ `vX.Y.Z` を付ける。
 
 ## 協力
 
