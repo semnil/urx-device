@@ -1,20 +1,25 @@
 // The Console Lock write guard (F20-L-A). One guard belongs to one logical
 // operation, or to one write-containing run: it registers its subscription
-// to the lock (895, x 0, y 0) before any lock read, and each write operation
-// under it begins with one fresh strict read. A locked read, a lock
-// notification, or an invalid lock notification latches a stop that never
-// clears; the setting writes of every operation attached to the guard are
-// then refused at the send boundary and the attached operations cancelled.
+// to the lock, at the catalog's address, before any lock read, and each
+// write operation under it begins with one fresh strict read. A locked read,
+// a lock notification, or an invalid lock notification latches a stop that
+// never clears; the setting writes of every operation attached to the guard
+// are then refused at the send boundary and the attached operations
+// cancelled.
 // No polling, unlock, bypass or password access; it reads nothing else.
 
 import { marksOf, OperationFailureError, operationFailureOf, type OperationCause, type OperationFailure } from "./failure.js";
 import { nextMoment, type ContextStop, type OperationContext, type WriteGuard } from "./context.js";
 import { cleanupFailureOf } from "./lifecycle.js";
 import { readSetting } from "./registry.js";
+import { address } from "./setting-io.js";
 import type { ParameterAddress, Transport, TransportNotification, TransportOperation, TransportSubscription } from "./transport.js";
+import { DEVICE_RULES } from "../catalog/device.js";
 
-/** The Console Lock address (F20-L-A). */
-export const CONSOLE_LOCK_ADDRESS: ParameterAddress = Object.freeze({ paramId: 895, x: "0", y: "0" });
+const LOCK_RULE = DEVICE_RULES["device.console-lock"];
+
+/** The Console Lock address (F20-L-A), the one the catalog reads it at. */
+export const CONSOLE_LOCK_ADDRESS: ParameterAddress = Object.freeze(address(LOCK_RULE.address.paramId, LOCK_RULE.address.y));
 
 const sameAddress = (a: ParameterAddress, b: ParameterAddress) => a.paramId === b.paramId && a.x === b.x && a.y === b.y;
 

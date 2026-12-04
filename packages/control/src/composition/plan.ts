@@ -327,7 +327,7 @@ function planFxParameters(
       const target = { bus, effect, parameter };
       let requested: unknown;
       if (field.value.kind === "context-stops") {
-        const roomSize = Number(raw(12, "room-size"));
+        const roomSize = Number(raw(field.value.contextSlot, "room-size"));
         const table = field.value.contexts[effect]?.[roomSize];
         requested =
           table === undefined

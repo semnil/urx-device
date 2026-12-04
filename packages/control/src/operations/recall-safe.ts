@@ -22,8 +22,8 @@ function invalidResponse(): never {
   throw new OperationFailureError({ code: "invalid_response", phase: "response", progress: null });
 }
 
-/** The largest selection value: 32 bits. */
-const SELECTION_MAX = (1n << 32n) - 1n;
+/** The largest selection value, the catalog's (32 bits). */
+const SELECTION_MAX = BigInt(RECALL_SAFE_RULES["recall-safe.selection"].value.max);
 
 /** The row `target` names on `model`: its kind and y; a refusal before any request otherwise. */
 function rowOf(rule: RecallSafeRule, model: string, own: { channel?: unknown; bus?: unknown }): { kind: RecallSafeKind; y: number } {
@@ -161,7 +161,7 @@ function resolveRow(model: string, target: unknown, part: "safe" | "select"): Pa
 const resolveSafe = (model: string, target: unknown) => resolveRow(model, target, "safe");
 const resolveSelection = (model: string, target: unknown) => resolveRow(model, target, "select");
 
-/** A whole-selection write's integer 0…4294967295, a number or a decimal as the common API takes one, and the request in its own form. */
+/** A whole-selection write's integer 0…SELECTION_MAX, a number or a decimal as the common API takes one, and the request in its own form. */
 function selectionRequested<V>(requested: V): { raw: bigint; value: V } {
   const exact = numericRequest(requested);
   const raw = exact === undefined ? undefined : integerOf(exact.exact);
