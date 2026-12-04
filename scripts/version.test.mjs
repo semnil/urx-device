@@ -57,6 +57,8 @@ describe("the single common version (V5)", () => {
     ["a [package.version] table", `${CRATE}\n[package.version]\nworkspace = true\n`, '{"workspace":true}'],
     ["a top-level dotted key", `package.version = "0.0.0"\n${CRATE.replace("[package]\n", "package.").replace('edition = "2021"', 'package.edition = "2021"')}`, '"0.0.0"'],
     ["an inline table", 'package = { name = "urx-device-transport", version = "0.0.0" }\n', '"0.0.0"'],
+    ["the [project] table", CRATE.replace("[package]", "[project]").replace('edition = "2021"', 'version = "0.23.0"\nedition = "2021"'), '"0.23.0"'],
+    ["the [project] table inheriting", CRATE.replace("[package]", "[project]").replace('edition = "2021"', 'version.workspace = true\nedition = "2021"'), '{"workspace":true}'],
   ])("reports a crate version written with %s", (_, crate, shown) => {
     expect(problems(scratchRoot({ crate }))).toEqual([
       `crates/transport/Cargo.toml: carries version ${shown}; the root package.json version is the only one`,
@@ -91,5 +93,6 @@ describe("the single common version (V5)", () => {
     expect(cargoVersion(text)).toBeUndefined();
     expect(cargoVersion(text.replace('name = "x"', 'name = "x"\nversion = "0.4.0"'))).toBe("0.4.0");
     expect(cargoVersion('[workspace]\nmembers = ["a"]\n')).toBeUndefined();
+    expect(cargoVersion('[project]\nname = "x"\n')).toBeUndefined();
   });
 });

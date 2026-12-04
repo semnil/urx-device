@@ -32,12 +32,19 @@ export function jsonVersion(text) {
 }
 
 /**
- * The `package` table's `version`, read as TOML, however it is written: a
- * value, or the table that inherits the workspace's; undefined when it has none.
+ * The crate's own `version`, read as TOML, however it is written: a value, or
+ * the table that inherits the workspace's; undefined when it has none. Cargo
+ * reads the `project` table as `package` up to edition 2021, so both count.
  */
 export function cargoVersion(text) {
-  const table = parse(text).package;
-  return table !== null && typeof table === "object" && Object.hasOwn(table, "version") ? table.version : undefined;
+  const manifest = parse(text);
+  for (const key of ["package", "project"]) {
+    const table = manifest[key];
+    if (table !== null && typeof table === "object" && Object.hasOwn(table, "version")) {
+      return table.version;
+    }
+  }
+  return undefined;
 }
 
 const READ = { json: jsonVersion, cargo: cargoVersion };
