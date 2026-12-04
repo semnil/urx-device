@@ -16,6 +16,7 @@ fn record(value: i64) -> NotificationRecord {
     NotificationRecord {
         recipients: vec![token],
         received_at_ms: 0,
+        received_monotonic_ms: 0,
         payload: Notification::Meter {
             address: MeterAddress { meter_id: 1, x: 0 },
             value,

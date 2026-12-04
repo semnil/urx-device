@@ -1346,6 +1346,7 @@ fn scripted(end_before_write: Option<usize>) -> Scripted {
     Scripted {
         shared: Arc::new(super::Shared {
             state: std::sync::Mutex::new(super::State::default()),
+            started: std::time::Instant::now(),
             link_end: std::sync::Mutex::new(None),
             receiving: std::sync::Mutex::new(()),
             loss: std::sync::Mutex::new(None),
@@ -3932,6 +3933,44 @@ mod notifications {
         let batch = next(&batches);
         assert!(connection.adopt_notifications(batch.ticket));
         assert!(connection.has_adopted_notifications(cutoff));
+    }
+
+    #[test]
+    fn a_record_carries_its_receipt_time_on_the_monotonic_clock_taken_at_receipt() {
+        let (port, push) = pushing_unit(Duration::ZERO);
+        let (connection, batches) = connect(port);
+        let _token = activate(&connection, &[p(1)]);
+        let ms = |at: Duration| u64::try_from(at.as_millis()).unwrap();
+        let before = ms(connection.shared.started.elapsed());
+        // The reader holds the next frame it takes out of the buffer, after giving it its receipt times.
+        let (release, wait) = mpsc::channel();
+        *crate::connection::lock(&connection.shared.receipt_gate) = Some(wait);
+        push.send(notify_param(1, 7)).unwrap();
+        super::wait_until(|| crate::connection::lock(&connection.shared.receipt_gate).is_none());
+        let received = ms(connection.shared.started.elapsed());
+        // Routed, queued and delivered later: none of that moves the receipt time.
+        thread::sleep(Duration::from_millis(20));
+        release.send(()).unwrap();
+        let first = next(&batches);
+        let delivered = ms(connection.shared.started.elapsed());
+        let at = first.records[0].received_monotonic_ms;
+        assert!(
+            (before..=received).contains(&at),
+            "{at} ms is not between {before} and {received} ms"
+        );
+        assert!(delivered >= received + 20);
+        assert!(connection.adopt_notifications(first.ticket));
+        // A later record of the same connection counts from the same start.
+        thread::sleep(Duration::from_millis(20));
+        let resent = ms(connection.shared.started.elapsed());
+        push.send(notify_param(1, 8)).unwrap();
+        let second = next(&batches);
+        let later = second.records[0].received_monotonic_ms;
+        assert!(
+            later >= resent && later >= at + 20,
+            "{later} ms after {at} ms"
+        );
+        assert!(connection.adopt_notifications(second.ticket));
     }
 
     #[test]

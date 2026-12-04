@@ -208,6 +208,9 @@ pub struct Subscription {
 
 struct Shared {
     state: Mutex<State>,
+    /// When the connection was set up, on the monotonic clock: what each
+    /// notification record's `received_monotonic_ms` counts from.
+    started: Instant,
     /// The end of the link as the reader detected it. The reader records it
     /// before reporting it, and the worker starts each write while holding
     /// this lock, so a write never starts after the end is recorded.
@@ -310,6 +313,8 @@ struct Received {
     len: usize,
     /// PC receipt time, milliseconds since the Unix epoch.
     received_at_ms: i64,
+    /// PC receipt time, milliseconds since `Shared::started` on the monotonic clock.
+    received_monotonic_ms: u64,
     /// Notification records queued before it (K12's receive cutoff).
     cutoff: u64,
     /// Its number among the frames taken (`Shared::frames_numbered`).
@@ -617,6 +622,7 @@ impl Connection {
         let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
+            started: Instant::now(),
             link_end: Mutex::new(None),
             receiving: Mutex::new(()),
             loss: Mutex::new(None),
@@ -1833,6 +1839,11 @@ fn wire_request(request: &Request) -> wire::Request {
     }
 }
 
+/// `elapsed` in whole milliseconds.
+fn millis(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1896,6 +1907,7 @@ fn route(
     let record = NotificationRecord {
         recipients,
         received_at_ms: received.received_at_ms,
+        received_monotonic_ms: received.received_monotonic_ms,
         payload,
     };
     if let Some(observe) = at_receipt {
@@ -2041,6 +2053,7 @@ fn read_until_stopped(
                 // request's reply awaited unless its exchange has already returned.
                 let number = shared.frames_numbered.fetch_add(1, Ordering::SeqCst);
                 let received_at_ms = now_ms();
+                let received_monotonic_ms = millis(shared.started.elapsed());
                 #[cfg(test)]
                 {
                     let hook = lock(&shared.receipt_gate).take();
@@ -2059,6 +2072,7 @@ fn read_until_stopped(
                         message: json,
                         len: frame.len,
                         received_at_ms,
+                        received_monotonic_ms,
                         cutoff: 0,
                         number,
                     };
