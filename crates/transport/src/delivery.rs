@@ -23,6 +23,13 @@ pub struct NotificationRecord {
     pub recipients: Vec<TokenId>,
     /// PC receipt time, milliseconds since the Unix epoch.
     pub received_at_ms: i64,
+    /// PC receipt time on the monotonic clock: milliseconds since the
+    /// connection the record was received on was set up, once opening it had
+    /// identified the unit and before its reader started. The difference
+    /// between two records of one connection is the time between their
+    /// receipts, whatever the system clock did meanwhile; records of different
+    /// connections are not compared.
+    pub received_monotonic_ms: u64,
     pub payload: Notification,
 }
 
