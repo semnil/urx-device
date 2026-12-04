@@ -4,7 +4,12 @@
 // listed in a phase is in EXCLUDED with its reason, so the two lists together
 // cover the whole catalog.
 
+import { BUS_RULES } from "../catalog/buses.js";
+import { DEVICE_RULES } from "../catalog/device.js";
+import { OSCILLATOR_RULES } from "../catalog/oscillator.js";
+import { CUE_RULES, MONITOR_RULES, OUTPUT_SOURCE_RULES, STREAM_DELAY_RULES } from "../catalog/output-routing.js";
 import type { SettingId } from "../catalog/settings.js";
+import { SCENE_RECORDER_RULES } from "../catalog/scene-recorder.js";
 
 /** The phases 1…10; phase 0 is planning and its preconditions. */
 export const PHASES: readonly { readonly phase: number; readonly settings: readonly SettingId[] }[] = [
@@ -161,14 +166,35 @@ export type OmissionReason = "excluded_by_scope" | "not_writable" | "inactive_ba
  */
 export type CurrentScope = "all" | "scene";
 
+type Addressed = { readonly paramId: number | { readonly left: number; readonly right: number } };
+
+/** The parameter IDs an address names: one, or one per side. */
+const paramIdsOf = (at: Addressed): number[] => (typeof at.paramId === "number" ? [at.paramId] : [at.paramId.left, at.paramId.right]);
+
+/** The parameter IDs of MONITOR 1/2's addresses in a bus setting's address table. */
+const monitorParamIds = (address: { readonly [bus: string]: Addressed | undefined }): number[] =>
+  [address["monitor-1"], address["monitor-2"]].filter((at) => at !== undefined).flatMap(paramIdsOf);
+
 /**
  * The parameters a device scene leaves as they are (the boundary since
  * System 1.5): MONITOR 1/2's On, level, source, CUE interrupt and mono, the
  * PHONES levels, the oscillator, the STREAMING delay's frame rate, the CUE
  * Mode, the recorder sources and Track Count, and the sample rate. Under
- * the `scene` scope their settings are `excluded_by_scope` omissions.
+ * the `scene` scope their settings are `excluded_by_scope` omissions. Each
+ * parameter is taken from its setting's catalog address.
  */
-export const SCENE_EXTERNAL: ReadonlySet<number> = new Set([710, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 722, 723, 724, 725, 736, 766, 830, 839, 897]);
+export const SCENE_EXTERNAL: ReadonlySet<number> = new Set([
+  ...[BUS_RULES["bus.on"], BUS_RULES["bus.fader"], OUTPUT_SOURCE_RULES["bus.source"], MONITOR_RULES["bus.cue-interrupt"], MONITOR_RULES["bus.mono"]].flatMap(
+    (rule) => monitorParamIds(rule.address),
+  ),
+  ...Object.values(MONITOR_RULES["output.level"].address).flatMap(paramIdsOf),
+  ...Object.values(OSCILLATOR_RULES).flatMap((rule) => (rule.target === "device" ? paramIdsOf(rule.address) : Object.values(rule.address).flatMap(paramIdsOf))),
+  ...paramIdsOf(STREAM_DELAY_RULES["bus.delay.frame-rate"].address.stream),
+  ...paramIdsOf(CUE_RULES["cue.mode"].address),
+  SCENE_RECORDER_RULES["recorder.source"].paramId,
+  ...paramIdsOf(SCENE_RECORDER_RULES["recorder.track-count"].address),
+  ...paramIdsOf(DEVICE_RULES["device.sample-rate"].address),
+]);
 
 /** Settings outside CURRENT coverage (L3, L4, F12-I, F18 and runtime state), with the reason they are reported under. */
 export const EXCLUDED: Readonly<Partial<Record<SettingId, OmissionReason>>> = {
