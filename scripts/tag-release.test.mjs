@@ -97,6 +97,13 @@ describe.skipIf(!toolsAvailable)("the tag", () => {
     expect(tagsOf(origin)).toEqual([`v0.2.0 ${commits[1]}`]);
   });
 
+  it("tags a version whose numbers are 0 or carry several digits", () => {
+    const { origin, work, commits } = repository(["0.9.9", "10.0.20"]);
+    const result = run(work, commits[1]);
+    expect(result.status, result.out).toBe(0);
+    expect(tagsOf(origin)).toEqual([`v10.0.20 ${commits[1]}`]);
+  });
+
   it("tags the commit CI tested, not a later tip of main", () => {
     const { origin, work, commits } = repository(["0.1.0", "0.2.0", "0.2.0"]);
     const result = run(work, commits[1]);
@@ -150,6 +157,9 @@ describe.skipIf(!toolsAvailable)("the tag", () => {
 
   it.each([
     ["a version that is not MAJOR.MINOR.PATCH", "0.2.0-rc.1", "is not MAJOR.MINOR.PATCH"],
+    ["a leading zero in the major number", "00.2.0", "is not MAJOR.MINOR.PATCH"],
+    ["a leading zero in the minor number", "0.02.0", "is not MAJOR.MINOR.PATCH"],
+    ["a leading zero in the patch number", "0.2.00", "is not MAJOR.MINOR.PATCH"],
     ["a version that is missing", { text: '{ "name": "urx-device" }\n' }, "is not MAJOR.MINOR.PATCH"],
   ])("fails, tagging nothing, on %s", (_, version, message) => {
     const { origin, work, commits } = repository(["0.1.0", version]);

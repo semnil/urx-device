@@ -71,6 +71,10 @@ describe("the single common version (V5)", () => {
     expect(canonicalVersion('{"version":"0.1.0"}')).toBe("0.1.0");
     expect(() => canonicalVersion('{"version":"0.1"}')).toThrow(/MAJOR.MINOR.PATCH/);
     expect(() => canonicalVersion("{}")).toThrow(/MAJOR.MINOR.PATCH/);
+    expect(canonicalVersion('{"version":"10.0.20"}')).toBe("10.0.20");
+    for (const version of ["00.24.0", "0.024.0", "0.24.00"]) {
+      expect(() => canonicalVersion(JSON.stringify({ version }))).toThrow(/MAJOR.MINOR.PATCH/);
+    }
   });
 
   it("reads a package version only where it is given", () => {

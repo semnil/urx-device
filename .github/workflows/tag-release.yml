@@ -64,9 +64,9 @@ jobs:
             echo "version unchanged at ${version}: not a release"
             exit 0
           fi
-          # The shape scripts/version.mjs accepts. `tr` keeps a version holding a newline on
-          # one annotation line.
-          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          # The shape scripts/version.mjs accepts: each number 0 or without a leading zero.
+          # `tr` keeps a version holding a newline on one annotation line.
+          if [[ ! "${version}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::error::version $(printf '%s' "${version}" | tr '\n' ' ') is not MAJOR.MINOR.PATCH: refusing to tag ${HEAD_SHA}"
             exit 1
           fi

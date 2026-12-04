@@ -8,7 +8,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
+// Each number 0 or without a leading zero, as SemVer writes it.
+const RELEASE_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 
 /** Manifests that carry no version, relative to the repository root. */
 export const UNVERSIONED = [
