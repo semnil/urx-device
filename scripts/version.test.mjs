@@ -50,10 +50,14 @@ describe("the single common version (V5)", () => {
   });
 
   it.each([
-    ['version = "0.1.0"', '"\\"0.1.0\\""'],
-    ["version.workspace = true", '"true"'],
-  ])("reports a crate version written as %s", (line, shown) => {
-    const crate = CRATE.replace('edition = "2021"', `${line}\nedition = "2021"`);
+    ["a version key", CRATE.replace('edition = "2021"', 'version = "0.1.0"\nedition = "2021"'), '"0.1.0"'],
+    ["a comment after the table header", CRATE.replace("[package]", '[package] # Transport\nversion = "0.0.0"'), '"0.0.0"'],
+    ["a quoted key", CRATE.replace('edition = "2021"', '"version" = "0.0.0"\nedition = "2021"'), '"0.0.0"'],
+    ["a dotted key with spaces", CRATE.replace('edition = "2021"', 'version . workspace = true\nedition = "2021"'), '{"workspace":true}'],
+    ["a [package.version] table", `${CRATE}\n[package.version]\nworkspace = true\n`, '{"workspace":true}'],
+    ["a top-level dotted key", `package.version = "0.0.0"\n${CRATE.replace("[package]\n", "package.").replace('edition = "2021"', 'package.edition = "2021"')}`, '"0.0.0"'],
+    ["an inline table", 'package = { name = "urx-device-transport", version = "0.0.0" }\n', '"0.0.0"'],
+  ])("reports a crate version written with %s", (_, crate, shown) => {
     expect(problems(scratchRoot({ crate }))).toEqual([
       `crates/transport/Cargo.toml: carries version ${shown}; the root package.json version is the only one`,
     ]);
@@ -82,9 +86,10 @@ describe("the single common version (V5)", () => {
     expect(jsonVersion('{"name":"x","version":"1.2.3"}')).toBe("1.2.3");
   });
 
-  it("reads only the [package] table's version in Cargo.toml", () => {
-    const text = ["[workspace.package]", 'version = "1.0.0"', "", "[package]", 'name = "x"', "", "[dependencies]", 'y = { version = "2" }', 'version = "3"'].join("\n");
+  it("reads only the package table's version in Cargo.toml", () => {
+    const text = ["[workspace.package]", 'version = "1.0.0"', "", "[package]", 'name = "x"', "", "[dependencies]", 'y = { version = "2" }', "", "[dependencies.z]", 'version = "3"'].join("\n");
     expect(cargoVersion(text)).toBeUndefined();
-    expect(cargoVersion(text.replace('name = "x"', 'name = "x"\nversion = "0.4.0"'))).toBe('"0.4.0"');
+    expect(cargoVersion(text.replace('name = "x"', 'name = "x"\nversion = "0.4.0"'))).toBe("0.4.0");
+    expect(cargoVersion('[workspace]\nmembers = ["a"]\n')).toBeUndefined();
   });
 });

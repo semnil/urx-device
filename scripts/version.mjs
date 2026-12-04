@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parse } from "smol-toml";
 
 // Each number 0 or without a leading zero, as SemVer writes it.
 const RELEASE_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
@@ -31,23 +32,12 @@ export function jsonVersion(text) {
 }
 
 /**
- * The value of the [package] table's `version` key, or of its
- * `version.workspace` key, as written; undefined when it has neither.
+ * The `package` table's `version`, read as TOML, however it is written: a
+ * value, or the table that inherits the workspace's; undefined when it has none.
  */
 export function cargoVersion(text) {
-  let inPackage = false;
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
-    if (line.startsWith("[")) {
-      inPackage = line === "[package]";
-      continue;
-    }
-    const match = inPackage ? /^version(?:\.workspace)?\s*=\s*(.*?)\s*$/.exec(line) : null;
-    if (match) {
-      return match[1];
-    }
-  }
-  return undefined;
+  const table = parse(text).package;
+  return table !== null && typeof table === "object" && Object.hasOwn(table, "version") ? table.version : undefined;
 }
 
 const READ = { json: jsonVersion, cargo: cargoVersion };
