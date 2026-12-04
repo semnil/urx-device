@@ -8,14 +8,14 @@ Shared device knowledge for the YAMAHA URX22 / URX44 / URX44V: model capabilitie
 
 - `packages/control` — `@urx/device-control`. `src/catalog/` holds definitions and codecs; `src/operations/` holds operations over a transport the caller supplies. The catalog never imports operations
 - `crates/transport` — `urx-device-transport`: discovery, connections, request/reply matching, notifications and subscriptions
-- `scripts/` — repository tooling: `version.mjs` and `workflow-block.test-util.mjs` (takes a workflow step's `run:` block out of the YAML, so `dependabot-auto-merge.test.mjs` runs the block itself)
+- `scripts/` — repository tooling: `version.mjs` and `workflow-block.test-util.mjs` (takes a workflow step's `run:` block out of the YAML, so `dependabot-auto-merge.test.mjs` and `tag-release.test.mjs` run the block itself)
 - `.github/required-checks.json` — the status checks the `main` ruleset requires, the only copy outside GitHub's settings
 
 ## Development
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm version:check   # generated versions match the root package.json version
+pnpm version:check   # only the root package.json carries a version
 pnpm typecheck       # source config (no Node or DOM types) and test config
 pnpm build           # tsc emit of packages/control into dist/
 pnpm test            # vitest: packages/*/{src,test}/**/*.test.ts and scripts/**/*.test.mjs
@@ -58,8 +58,8 @@ Observing the protocol from outside — sending a request and recording what com
 
 ## Versioning and adoption
 
-- The root `package.json` `version` is the only hand-edited version; `pnpm version:write` regenerates the package and crate versions and the crate's `Cargo.lock` entry, and CI fails on drift
-- A version change is a pull request that carries nothing else (`chore(release): X.Y.Z`). A released tag `vX.Y.Z` matches that version and is never moved or rewritten
+- The root `package.json` `version` is the only version. The control package and the transport crate carry none (Cargo reads the crate as `0.0.0`), so a release changes that one line; `pnpm version:check` fails when either manifest carries a version again
+- A version change is a pull request that carries nothing else (`chore(release): X.Y.Z`). Merging it is the release: once CI passes on the merge commit, `.github/workflows/tag-release.yml` tags that commit `vX.Y.Z`, lightweight. A released tag matches that version and is never moved or rewritten; the workflow fails rather than move one, and `pnpm test tag-release` runs its decision
 - A change lands here first; each application adopts a pinned commit in its own pull request with its own checks. A green run here is not evidence for either application. Fixes are never made inside a consumer's submodule checkout
 
 ## Repository checks

@@ -1,49 +1,31 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { TARGETS, canonicalVersion, cargoVersion, drift, lockVersion, setCargoVersion, write } from "./version.mjs";
+import { UNVERSIONED, canonicalVersion, cargoVersion, jsonVersion, problems } from "./version.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const temporary = [];
 
-// Every version in a scratch root starts here, apart from the repository's own
-// release version, so that each test creates the difference it names.
-const INITIAL = "0.0.1";
+const CONTROL = { name: "@urx/device-control", private: true };
+const CRATE = '[package]\nname = "urx-device-transport"\nedition = "2021"\n\n[dependencies]\nserde_json = "1"\n';
 
-// Writes the version-bearing files, all at INITIAL, into a scratch root.
-function scratchRoot() {
+// A scratch root holding the root package.json at `version` and the two manifests as given.
+function scratchRoot({ version = "0.1.0", control = CONTROL, crate = CRATE } = {}) {
   const root = mkdtempSync(join(tmpdir(), "urx-device-version-"));
   temporary.push(root);
   const files = {
-    "package.json": `${JSON.stringify({ name: "urx-device", version: INITIAL }, null, 2)}\n`,
-    "packages/control/package.json": `${JSON.stringify({ name: "@urx/device-control", version: INITIAL }, null, 2)}\n`,
-    "crates/transport/Cargo.toml": `[package]\nname = "urx-device-transport"\nversion = "${INITIAL}"\nedition = "2021"\n`,
-    "Cargo.lock": `version = 4\n\n[[package]]\nname = "urx-device-transport"\nversion = "${INITIAL}"\n`,
+    "package.json": `${JSON.stringify({ name: "urx-device", version }, null, 2)}\n`,
+    "packages/control/package.json": `${JSON.stringify(control, null, 2)}\n`,
+    "crates/transport/Cargo.toml": crate,
   };
-  expect(Object.keys(files).sort()).toEqual(["package.json", ...TARGETS.map((target) => target.path)].sort());
+  expect(Object.keys(files).sort()).toEqual(["package.json", ...UNVERSIONED.map((target) => target.path)].sort());
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
   }
   return root;
-}
-
-function setRootVersion(root, version) {
-  const file = join(root, "package.json");
-  const manifest = JSON.parse(readFileSync(file, "utf8"));
-  manifest.version = version;
-  writeFileSync(file, JSON.stringify(manifest, null, 2));
-}
-
-// Stands in for `cargo update --workspace`: sets the crate's Cargo.lock entry
-// to the crate manifest's version.
-function fakeLockUpdate(root) {
-  const version = cargoVersion(readFileSync(join(root, "crates/transport/Cargo.toml"), "utf8"));
-  const file = join(root, "Cargo.lock");
-  const text = readFileSync(file, "utf8");
-  writeFileSync(file, text.replace(/(name = "urx-device-transport"\nversion = )"[^"]*"/, `$1"${version}"`));
 }
 
 afterEach(() => {
@@ -52,77 +34,65 @@ afterEach(() => {
   }
 });
 
-describe("generated common versions (V5)", () => {
-  it("has no drift in the repository", () => {
-    expect(drift(repoRoot)).toEqual([]);
+describe("the single common version (V5)", () => {
+  it("holds in the repository", () => {
+    expect(problems(repoRoot)).toEqual([]);
   });
 
-  it("reports every target after a canonical change without rewriting it", () => {
-    const root = scratchRoot();
-    setRootVersion(root, "0.2.0");
-    const before = TARGETS.map((target) => readFileSync(join(root, target.path), "utf8"));
-    expect(drift(root).map((target) => [target.path, target.expected])).toEqual(
-      TARGETS.map((target) => [target.path, "0.2.0"]),
-    );
-    expect(TARGETS.map((target) => readFileSync(join(root, target.path), "utf8"))).toEqual(before);
+  it("holds with a release version at the root and none in the manifests", () => {
+    expect(problems(scratchRoot())).toEqual([]);
   });
 
-  it("reports a single hand-edited target", () => {
-    const root = scratchRoot();
-    const cargo = join(root, "crates/transport/Cargo.toml");
-    writeFileSync(cargo, setCargoVersion(readFileSync(cargo, "utf8"), "9.9.9"));
-    expect(drift(root).map((target) => [target.path, target.current])).toEqual([
-      ["crates/transport/Cargo.toml", "9.9.9"],
+  it("reports a version the control package carries again", () => {
+    expect(problems(scratchRoot({ control: { ...CONTROL, version: "0.1.0" } }))).toEqual([
+      'packages/control/package.json: carries version "0.1.0"; the root package.json version is the only one',
     ]);
   });
 
-  it("regenerates the targets, including Cargo.lock, and then reports no drift", () => {
-    const root = scratchRoot();
-    setRootVersion(root, "0.3.1");
-    const updates = [];
-    expect(write(root, { updateLock: (dir) => (updates.push(dir), fakeLockUpdate(dir)) })).toHaveLength(TARGETS.length);
-    expect(updates).toEqual([root]);
-    expect(drift(root)).toEqual([]);
-    expect(lockVersion(readFileSync(join(root, "Cargo.lock"), "utf8"))).toBe("0.3.1");
+  it.each([
+    ["a version key", CRATE.replace('edition = "2021"', 'version = "0.1.0"\nedition = "2021"'), '"0.1.0"'],
+    ["a comment after the table header", CRATE.replace("[package]", '[package] # Transport\nversion = "0.0.0"'), '"0.0.0"'],
+    ["a quoted key", CRATE.replace('edition = "2021"', '"version" = "0.0.0"\nedition = "2021"'), '"0.0.0"'],
+    ["a dotted key with spaces", CRATE.replace('edition = "2021"', 'version . workspace = true\nedition = "2021"'), '{"workspace":true}'],
+    ["a [package.version] table", `${CRATE}\n[package.version]\nworkspace = true\n`, '{"workspace":true}'],
+    ["a top-level dotted key", `package.version = "0.0.0"\n${CRATE.replace("[package]\n", "package.").replace('edition = "2021"', 'package.edition = "2021"')}`, '"0.0.0"'],
+    ["an inline table", 'package = { name = "urx-device-transport", version = "0.0.0" }\n', '"0.0.0"'],
+    ["the [project] table", CRATE.replace("[package]", "[project]").replace('edition = "2021"', 'version = "0.23.0"\nedition = "2021"'), '"0.23.0"'],
+    ["the [project] table inheriting", CRATE.replace("[package]", "[project]").replace('edition = "2021"', 'version.workspace = true\nedition = "2021"'), '{"workspace":true}'],
+  ])("reports a crate version written with %s", (_, crate, shown) => {
+    expect(problems(scratchRoot({ crate }))).toEqual([
+      `crates/transport/Cargo.toml: carries version ${shown}; the root package.json version is the only one`,
+    ]);
   });
 
-  it("reports and regenerates a stale Cargo.lock entry alone", () => {
-    const root = scratchRoot();
-    const file = join(root, "Cargo.lock");
-    writeFileSync(file, readFileSync(file, "utf8").replace(`version = "${INITIAL}"`, 'version = "0.0.9"'));
-    expect(drift(root).map((target) => [target.path, target.current])).toEqual([["Cargo.lock", "0.0.9"]]);
-    write(root, { updateLock: fakeLockUpdate });
-    expect(drift(root)).toEqual([]);
-  });
-
-  it("fails when the lockfile update leaves Cargo.lock behind", () => {
-    const root = scratchRoot();
-    setRootVersion(root, "0.4.0");
-    expect(() => write(root, { updateLock: () => {} })).toThrow(/still differ after --write: Cargo.lock/);
-  });
-
-  it("does not run the lockfile update when nothing differs", () => {
-    const root = scratchRoot();
-    const updates = [];
-    expect(write(root, { updateLock: (dir) => updates.push(dir) })).toEqual([]);
-    expect(updates).toEqual([]);
-  });
-
-  it("reads only the named package's Cargo.lock entry", () => {
-    const text = ["version = 4", "", "[[package]]", 'name = "other"', 'version = "9.0.0"', "", "[[package]]", 'name = "urx-device-transport"', 'version = "0.7.0"', ""].join("\n");
-    expect(lockVersion(text)).toBe("0.7.0");
-    expect(() => lockVersion('version = 4\n\n[[package]]\nname = "other"\nversion = "1.0.0"\n')).toThrow(/no entry for urx-device-transport/);
+  it("reports a root version that is not a release version, alongside the manifests", () => {
+    const root = scratchRoot({ version: "0.1", control: { ...CONTROL, version: "0.1" } });
+    expect(problems(root)).toEqual([
+      'package.json: root package.json version must be MAJOR.MINOR.PATCH, got "0.1"',
+      'packages/control/package.json: carries version "0.1"; the root package.json version is the only one',
+    ]);
   });
 
   it("rejects a non-release canonical version", () => {
+    expect(canonicalVersion('{"version":"0.1.0"}')).toBe("0.1.0");
     expect(() => canonicalVersion('{"version":"0.1"}')).toThrow(/MAJOR.MINOR.PATCH/);
     expect(() => canonicalVersion("{}")).toThrow(/MAJOR.MINOR.PATCH/);
+    expect(canonicalVersion('{"version":"10.0.20"}')).toBe("10.0.20");
+    for (const version of ["00.24.0", "0.024.0", "0.24.00"]) {
+      expect(() => canonicalVersion(JSON.stringify({ version }))).toThrow(/MAJOR.MINOR.PATCH/);
+    }
   });
 
-  it("reads only the [package] version in Cargo.toml", () => {
-    const text = ['[workspace.package]', 'version = "1.0.0"', "", "[package]", 'name = "x"', 'version = "0.4.0"', "", "[dependencies]", 'y = { version = "2" }'].join("\n");
-    expect(cargoVersion(text)).toBe("0.4.0");
-    expect(setCargoVersion(text, "0.5.0")).toBe(text.replace('version = "0.4.0"', 'version = "0.5.0"'));
-    expect(() => cargoVersion('[package]\nname = "x"\n')).toThrow(/no \[package\] version/);
+  it("reads a package version only where it is given", () => {
+    expect(jsonVersion('{"name":"x"}')).toBeUndefined();
+    expect(jsonVersion('{"name":"x","version":"1.2.3"}')).toBe("1.2.3");
+  });
+
+  it("reads only the package table's version in Cargo.toml", () => {
+    const text = ["[workspace.package]", 'version = "1.0.0"', "", "[package]", 'name = "x"', "", "[dependencies]", 'y = { version = "2" }', "", "[dependencies.z]", 'version = "3"'].join("\n");
+    expect(cargoVersion(text)).toBeUndefined();
+    expect(cargoVersion(text.replace('name = "x"', 'name = "x"\nversion = "0.4.0"'))).toBe("0.4.0");
+    expect(cargoVersion('[workspace]\nmembers = ["a"]\n')).toBeUndefined();
+    expect(cargoVersion('[project]\nname = "x"\n')).toBeUndefined();
   });
 });

@@ -14,13 +14,13 @@
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "version:check": "node scripts/version.mjs --check",
-    "version:write": "node scripts/version.mjs --write"
+    "version:check": "node scripts/version.mjs --check"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "5.1.2",
     "js-yaml": "5.5.0",
+    "smol-toml": "1.9.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   }

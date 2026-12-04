@@ -1,0 +1,93 @@
+name: Tag release
+
+# Turns a merged version pull request into its release tag. The root package.json version is
+# the only hand-edited version and a version change is a pull request that carries nothing else
+# (AGENTS.md), so merging that pull request is the release: this workflow tags the merge commit
+# `v<version>`, lightweight, as `git tag vX.Y.Z` by hand would.
+#
+# It runs when CI finishes on main rather than on the push itself, so the tag names a commit
+# whose checks have passed: a released tag is never moved, and `workflow_run` is the trigger
+# that waits for another workflow's verdict. A push whose version did not move tags nothing, so
+# the job is a no-op on every other merge. A merge GitHub Actions makes (Dependabot's) starts no
+# CI run and therefore no run here; such a merge never changes the version.
+#
+# A tag pushed with GITHUB_TOKEN starts no workflow. Nothing here runs on tags, so nothing is
+# lost by that.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+# One group per tested commit, never cancelled: two merges landing together each get their run.
+concurrency:
+  group: tag-release-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write # push the tag
+
+jobs:
+  # `branches: [main]` filters on the run's head branch, which for a pull request is its own
+  # branch; the event check states that only a push to main reaches the tag.
+  tag:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit CI reported on, not main's tip now: another merge can land meanwhile.
+          ref: ${{ github.event.workflow_run.head_sha }}
+          # The first parent answers "did this push move the version".
+          fetch-depth: 0
+      - env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # The first parent is main's previous tip, whatever the merge method. A root commit
+          # has no parent and is no release.
+          if ! parent=$(git rev-parse --verify --quiet "${HEAD_SHA}^"); then
+            echo "no first parent: nothing to compare"
+            exit 0
+          fi
+          # Read in steps rather than one pipeline: a pipeline's status is its last command's,
+          # and an empty version read from a failed `git show` would compare unequal.
+          version_json=$(git show "${HEAD_SHA}:package.json")
+          version=$(printf '%s' "${version_json}" | jq -r .version)
+          previous_json=$(git show "${parent}:package.json")
+          previous=$(printf '%s' "${previous_json}" | jq -r .version)
+          if [[ -z "${previous}" || "${previous}" == 'null' ]]; then
+            echo "::error::could not read the version at ${parent}: refusing to tag"
+            exit 1
+          fi
+          if [[ "${previous}" == "${version}" ]]; then
+            echo "version unchanged at ${version}: not a release"
+            exit 0
+          fi
+          # The shape scripts/version.mjs accepts: each number 0 or without a leading zero.
+          # `tr` keeps a version holding a newline on one annotation line.
+          if [[ ! "${version}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::version $(printf '%s' "${version}" | tr '\n' ' ') is not MAJOR.MINOR.PATCH: refusing to tag ${HEAD_SHA}"
+            exit 1
+          fi
+          tag="v${version}"
+          echo "version ${previous} -> ${version}"
+          # A tag on the remote is never moved. One at this commit is this release's own,
+          # from an earlier attempt or by hand; one at another commit means the version was
+          # released before, and the bump that reused it is the mistake to correct. A remote
+          # that cannot be read stops the job rather than reading as no tag. An annotated tag
+          # lists twice, and its peeled `^{}` line names the commit.
+          listed=$(git ls-remote --tags origin "refs/tags/${tag}" "refs/tags/${tag}^{}")
+          peeled=$(printf '%s\n' "${listed}" | awk -v ref="refs/tags/${tag}^{}" '$2 == ref { print $1 }')
+          direct=$(printf '%s\n' "${listed}" | awk -v ref="refs/tags/${tag}" '$2 == ref { print $1 }')
+          existing=${peeled:-${direct}}
+          if [[ -z "${existing}" ]]; then
+            git tag "${tag}" "${HEAD_SHA}"
+            git push origin "refs/tags/${tag}"
+            echo "tagged ${tag} at ${HEAD_SHA}"
+          elif [[ "${existing}" == "${HEAD_SHA}" ]]; then
+            echo "${tag} already names ${HEAD_SHA}"
+          else
+            echo "::error::${tag} already names ${existing}, not ${HEAD_SHA}: the version was released before"
+            exit 1
+          fi
