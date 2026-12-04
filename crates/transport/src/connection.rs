@@ -746,6 +746,16 @@ impl Connection {
         self.generation
     }
 
+    /// Now on the clock that each notification record's
+    /// `received_monotonic_ms` reads: whole milliseconds since this connection
+    /// was set up. It is never less than the `received_monotonic_ms` of a
+    /// record this connection received before the call, nor than what an
+    /// earlier call returned, and it keeps counting once the connection has
+    /// ended or been closed.
+    pub fn monotonic_now_ms(&self) -> u64 {
+        millis(self.shared.started.elapsed())
+    }
+
     /// The System firmware read while opening.
     pub fn firmware(&self) -> &SystemFirmware {
         &self.firmware

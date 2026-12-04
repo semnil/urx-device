@@ -3974,6 +3974,40 @@ mod notifications {
     }
 
     #[test]
+    fn now_on_the_monotonic_clock_follows_the_records_and_outlives_the_connection() {
+        let (port, push) = pushing_unit(Duration::ZERO);
+        let (connection, batches) = connect(port);
+        let _token = activate(&connection, &[p(1)]);
+        let ms = |at: Duration| u64::try_from(at.as_millis()).unwrap();
+        let before = connection.monotonic_now_ms();
+        assert!(before <= ms(connection.shared.started.elapsed()));
+        push.send(notify_param(1, 7)).unwrap();
+        let batch = next(&batches);
+        let received = batch.records[0].received_monotonic_ms;
+        let now = connection.monotonic_now_ms();
+        assert!(
+            now >= received && received >= before,
+            "{before}, {received}, {now} ms"
+        );
+        assert!(connection.adopt_notifications(batch.ticket));
+        thread::sleep(Duration::from_millis(20));
+        let later = connection.monotonic_now_ms();
+        assert!(later >= now + 20, "{later} ms after {now} ms");
+        // Once the unit is lost, and once the connection is closed, it still counts.
+        push.send(line(
+            json!({ "vdp": { "method": "notify", "uri": "/vd/synchronize", "data": { "sync_status": "lost" } } }),
+        ))
+        .unwrap();
+        super::wait_until(|| connection.terminal().is_some());
+        assert_eq!(connection.terminal(), Some(RequestCause::ConnectionLost));
+        let ended = connection.monotonic_now_ms();
+        assert!(ended >= later);
+        connection.close(super::TEARDOWN);
+        thread::sleep(Duration::from_millis(5));
+        assert!(connection.monotonic_now_ms() >= ended + 5);
+    }
+
+    #[test]
     fn an_admitted_token_receives_before_activation_and_bulk_changes_reach_parameter_holders() {
         let (port, push) = pushing_unit(Duration::ZERO);
         let (connection, batches) = connect(port);

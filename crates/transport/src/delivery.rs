@@ -28,7 +28,8 @@ pub struct NotificationRecord {
     /// identified the unit and before its reader started. The difference
     /// between two records of one connection is the time between their
     /// receipts, whatever the system clock did meanwhile; records of different
-    /// connections are not compared.
+    /// connections are not compared. `Connection::monotonic_now_ms` reads now
+    /// on the same clock.
     pub received_monotonic_ms: u64,
     pub payload: Notification,
 }
