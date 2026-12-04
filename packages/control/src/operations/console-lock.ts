@@ -1,20 +1,25 @@
 // The Console Lock write guard (F20-L-A). One guard belongs to one logical
 // operation, or to one write-containing run: it registers its subscription
-// to the lock (895, x 0, y 0) before any lock read, and each write operation
-// under it begins with one fresh strict read. A locked read, a lock
-// notification, or an invalid lock notification latches a stop that never
-// clears; the setting writes of every operation attached to the guard are
-// then refused at the send boundary and the attached operations cancelled.
+// to the lock, at the catalog's address, before any lock read, and each
+// write operation under it begins with one fresh strict read. A locked read,
+// a lock notification, or an invalid lock notification latches a stop that
+// never clears; the setting writes of every operation attached to the guard
+// are then refused at the send boundary and the attached operations
+// cancelled. Once its release starts, the guard latches nothing.
 // No polling, unlock, bypass or password access; it reads nothing else.
 
 import { marksOf, OperationFailureError, operationFailureOf, type OperationCause, type OperationFailure } from "./failure.js";
 import { nextMoment, type ContextStop, type OperationContext, type WriteGuard } from "./context.js";
 import { cleanupFailureOf } from "./lifecycle.js";
 import { readSetting } from "./registry.js";
+import { address } from "./setting-io.js";
 import type { ParameterAddress, Transport, TransportNotification, TransportOperation, TransportSubscription } from "./transport.js";
+import { DEVICE_RULES } from "../catalog/device.js";
 
-/** The Console Lock address (F20-L-A). */
-export const CONSOLE_LOCK_ADDRESS: ParameterAddress = Object.freeze({ paramId: 895, x: "0", y: "0" });
+const LOCK_RULE = DEVICE_RULES["device.console-lock"];
+
+/** The Console Lock address (F20-L-A), the one the catalog reads it at. */
+export const CONSOLE_LOCK_ADDRESS: ParameterAddress = Object.freeze(address(LOCK_RULE.address.paramId, LOCK_RULE.address.y));
 
 const sameAddress = (a: ParameterAddress, b: ParameterAddress) => a.paramId === b.paramId && a.x === b.x && a.y === b.y;
 
@@ -28,6 +33,8 @@ export class ConsoleLockGuard implements WriteGuard {
   /** When the guard latched its stop (`nextMoment`). */
   #stopAt: number | undefined;
   #released: Promise<void> | undefined;
+  /** Set as the release starts, before it lets go of the subscription: from then on the guard latches nothing. */
+  #releasing = false;
 
   private constructor(transport: Transport, operation: TransportOperation) {
     this.#transport = transport;
@@ -96,7 +103,9 @@ export class ConsoleLockGuard implements WriteGuard {
    * failure is the failure's `later` (E3), whatever its code; a read the stop
    * cancelled has none, and a lock the guard found is its own `stop`.
    * A context on another connection than the guard's is refused before any
-   * request: the lock it observes would not be that connection's.
+   * request: the lock it observes would not be that connection's. A guard
+   * released before the lock read, or while it was in flight, observes no
+   * lock: the operation is refused alike, before or after that read.
    * The returned function detaches the context once its operation is done.
    */
   async begin(context: OperationContext): Promise<() => void> {
@@ -146,6 +155,12 @@ export class ConsoleLockGuard implements WriteGuard {
       // Nothing had stopped this context: the read's own failure, or the guard's stop latched before it was attached.
       throw ordered(context, failure, [read?.at ?? this.#stopAt ?? nextMoment()]);
     }
+    // A guard released while the lock was read observes no lock any more, whatever the read returned: refused as
+    // one released before it. A stop latched before the release stays the cause, above.
+    if (this.#released !== undefined) {
+      detach();
+      throw ordered(context, { code: "internal_error", phase: "preparation", progress: null }, [nextMoment()]);
+    }
     return detach;
   }
 
@@ -156,6 +171,7 @@ export class ConsoleLockGuard implements WriteGuard {
    */
   release(): Promise<void> {
     this.#released ??= (async () => {
+      this.#releasing = true;
       this.#attached.clear();
       let failure: unknown;
       try {
@@ -194,8 +210,9 @@ export class ConsoleLockGuard implements WriteGuard {
     }
   }
 
+  /** Latches `cause` unless a stop is latched or the guard is released: a released guard observes no lock. */
   #latch(cause: OperationCause): void {
-    if (this.#stop !== undefined) {
+    if (this.#stop !== undefined || this.#releasing) {
       return;
     }
     this.#stop = cause;

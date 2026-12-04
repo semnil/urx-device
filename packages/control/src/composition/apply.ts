@@ -21,7 +21,7 @@ import { OperationFailureError, operationFailureOf } from "../operations/failure
 import { cleanupFailureOf } from "../operations/lifecycle.js";
 import { DEVICE_RULES } from "../catalog/device.js";
 import { dryRunSettingAfter, readSetting, writeAddressesOf, writeSettingComponent, writeSettingComponentHeld, type WriteArgs } from "../operations/registry.js";
-import { holdTurn, keyOf, type HeldTurn } from "../operations/setting-io.js";
+import { address, holdTurn, keyOf, type HeldTurn } from "../operations/setting-io.js";
 import type { SettingId } from "../catalog/settings.js";
 import { codecOf } from "../operations/rules.js";
 import type { CompositeStep, UnverifiedCondition, WriteOutcome } from "../operations/results.js";
@@ -87,8 +87,10 @@ export interface ApplyResult {
   readonly beforeCancel: 0 | 1 | 2;
 }
 
-/** The device sample rate (F11-C): 766, x 0, y 0. */
-const RATE_ADDRESS: ParameterAddress = Object.freeze({ paramId: 766, x: "0", y: "0" });
+/** The device sample rate (F11-C), at the address the catalog reads it at. */
+const RATE_ADDRESS: ParameterAddress = Object.freeze(
+  address(DEVICE_RULES["device.sample-rate"].address.paramId, DEVICE_RULES["device.sample-rate"].address.y),
+);
 
 /**
  * The import-wide rate condition (L5): once registered, a valid rate

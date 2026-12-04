@@ -247,6 +247,16 @@ struct Shared {
     sent_unregistrations: AtomicU64,
     sent_gets: AtomicU64,
     sent_sets: AtomicU64,
+    /// Whether a request's reply is awaited: from just before its first byte
+    /// until its exchange returns. A frame that is not a notification and
+    /// arrives with none awaited answers nothing; the reader does not keep it.
+    awaiting_reply: AtomicBool,
+    /// The frames the reader has taken out of its buffer, counted as it takes
+    /// each, kept or not: a frame's number is this count as it stood then.
+    frames_numbered: AtomicU64,
+    /// `frames_numbered` as it stood at the last request's first byte: a
+    /// frame numbered below it was taken before that request was sent.
+    reply_floor: AtomicU64,
     /// Told once that the connection ended of itself (see [`EndHandler`]),
     /// then let go; let go too when the worker ends without such an end.
     on_end: Mutex<Option<EndHandler>>,
@@ -263,6 +273,9 @@ struct Shared {
     /// is routed, until signalled.
     #[cfg(test)]
     receipt_gate: Mutex<Option<Receiver<()>>>,
+    /// The frames the reader handed the worker.
+    #[cfg(test)]
+    frames_forwarded: AtomicU64,
 }
 
 impl Shared {
@@ -299,6 +312,8 @@ struct Received {
     received_at_ms: i64,
     /// Notification records queued before it (K12's receive cutoff).
     cutoff: u64,
+    /// Its number among the frames taken (`Shared::frames_numbered`).
+    number: u64,
 }
 
 /// Receives each notification batch; acknowledge it with
@@ -622,6 +637,9 @@ impl Connection {
             sent_unregistrations: AtomicU64::new(0),
             sent_gets: AtomicU64::new(0),
             sent_sets: AtomicU64::new(0),
+            awaiting_reply: AtomicBool::new(false),
+            frames_numbered: AtomicU64::new(0),
+            reply_floor: AtomicU64::new(0),
             on_end: Mutex::new(on_end),
             #[cfg(test)]
             response_gate: Mutex::new(None),
@@ -629,6 +647,8 @@ impl Connection {
             first_byte_gate: Mutex::new(None),
             #[cfg(test)]
             receipt_gate: Mutex::new(None),
+            #[cfg(test)]
+            frames_forwarded: AtomicU64::new(0),
         });
         let (events, inbox) = mpsc::channel();
         let reader_stop = Arc::new(AtomicBool::new(false));
@@ -1823,7 +1843,8 @@ fn now_ms() -> i64 {
 
 /// What [`route`] did with a received frame.
 enum Routed {
-    /// Not a notification: the worker takes it.
+    /// Not a notification: the worker takes it while a reply is awaited, and
+    /// the unit's loss once.
     NotNotification,
     Queued,
     /// A notification no token is eligible for, or the application takes none.
@@ -1964,6 +1985,9 @@ fn read_until_stopped(
     // already sent still arrive; further notifications are not queued, even
     // once budget is released.
     let mut queueing = true;
+    // Whether the unit's loss has been handed to the worker: once is enough,
+    // as the worker ends the connection on it.
+    let mut loss_forwarded = false;
     begin_op(&shared, Side::Reader);
     let set = sock
         .set_read_timeout(Some(READ_POLL))
@@ -2010,6 +2034,12 @@ fn read_until_stopped(
         };
         match read {
             Ok(Some(frame)) => {
+                // Numbered as it is taken (with a receipt observer, under the end
+                // gate it was taken under, which a request's floor and first write
+                // are set and made under) and before the reply flag is read below:
+                // a frame numbered at or above a request's floor finds that
+                // request's reply awaited unless its exchange has already returned.
+                let number = shared.frames_numbered.fetch_add(1, Ordering::SeqCst);
                 let received_at_ms = now_ms();
                 #[cfg(test)]
                 {
@@ -2019,7 +2049,8 @@ fn read_until_stopped(
                     }
                 }
                 if let Some(json) = frame.json {
-                    if lost_notification(&json) {
+                    let lost = lost_notification(&json);
+                    if lost {
                         drop(gate.take());
                         note_loss(&shared, LinkLoss::UnitLost);
                         record(RequestCause::ConnectionLost);
@@ -2029,6 +2060,7 @@ fn read_until_stopped(
                         len: frame.len,
                         received_at_ms,
                         cutoff: 0,
+                        number,
                     };
                     // Recipients and budget are decided here, at receipt.
                     match route(&shared, &received, queueing, at_receipt, gate.take()) {
@@ -2046,10 +2078,24 @@ fn read_until_stopped(
                             continue;
                         }
                     }
+                    // With no reply awaited, a frame that is not a notification
+                    // answers nothing: it is not kept, so nothing piles up
+                    // while a result waits for its adoption. The unit's loss
+                    // reaches the worker once, awaited or not.
+                    let kept = if lost {
+                        !std::mem::replace(&mut loss_forwarded, true)
+                    } else {
+                        shared.awaiting_reply.load(Ordering::SeqCst)
+                    };
+                    if !kept {
+                        continue;
+                    }
                     received.cutoff = shared
                         .notifications
                         .as_ref()
                         .map_or(0, |queue| lock(queue).accepted());
+                    #[cfg(test)]
+                    shared.frames_forwarded.fetch_add(1, Ordering::SeqCst);
                     if events.send(Event::Frame(received)).is_err() {
                         return;
                     }
@@ -3179,6 +3225,15 @@ struct Outbound<'a> {
     sent: Option<&'a AtomicU64>,
 }
 
+/// Clears `Shared::awaiting_reply` when dropped.
+struct Awaiting<'a>(&'a AtomicBool);
+
+impl Drop for Awaiting<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 fn exchange(
     sock: &mut TcpStream,
     inbox: &Receiver<Event>,
@@ -3202,6 +3257,10 @@ fn exchange(
             false,
         ));
     }
+    // Set before the first byte, so its reply is kept whenever it comes, and
+    // cleared whichever way this exchange returns.
+    shared.awaiting_reply.store(true, Ordering::SeqCst);
+    let _awaiting = Awaiting(&shared.awaiting_reply);
     match write_frame(sock, shared, frame, send_end, unstarted, sent) {
         Ok(()) => {}
         Err(WriteError::Stopped(Stop::Closing)) => {
@@ -3252,6 +3311,9 @@ fn exchange(
             true,
         ))
     };
+    // A frame numbered below the floor was taken before the first byte: it
+    // answers an earlier request, or none, never this one (N1).
+    let floor = shared.reply_floor.load(Ordering::SeqCst);
     // A stop of the queueing (an overflow, or a failed receipt observer) ends
     // the connection but not this request: its reply is still awaited within
     // its deadline and kept as evidence.
@@ -3268,6 +3330,9 @@ fn exchange(
                 if lost_notification(&received.message) {
                     note_loss(shared, LinkLoss::UnitLost);
                     return unconfirmed(RequestCause::ConnectionLost);
+                }
+                if received.number < floor {
+                    continue;
                 }
                 let inbound = Inbound::new(received.message);
                 if inbound.reply(key).is_some() {
@@ -3373,6 +3438,12 @@ fn write_frame<O: Outgoing>(
             if Instant::now() >= end {
                 return failed(RequestCause::SendTimeout);
             }
+            // The frames numbered so far were taken before this one is sent;
+            // with a receipt observer, none is taken until its first write returns.
+            shared.reply_floor.store(
+                shared.frames_numbered.load(Ordering::SeqCst),
+                Ordering::SeqCst,
+            );
         }
         begin_op(shared, Side::Writer);
         let outcome = sock.write(&frame[written..]);

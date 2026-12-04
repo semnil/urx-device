@@ -468,6 +468,119 @@ fn notifications_and_other_replies_do_not_answer_a_request() {
     );
 }
 
+#[test]
+fn a_reply_taken_before_a_request_was_sent_does_not_answer_it() {
+    let gets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&gets);
+    let peer = unit(move |request| {
+        let uri = uri_of(request).to_string();
+        let reply = |value: i64| {
+            get_reply(
+                &uri,
+                json!({ "current_value": value, "response_code": 200 }),
+            )
+        };
+        // The first read is answered twice; the second once, with a new value.
+        match counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => vec![reply(1), reply(2)],
+            _ => vec![reply(3)],
+        }
+    });
+    let connection = connect(&peer);
+    let operation = connection.create_operation().unwrap();
+    let forwarded = || {
+        connection
+            .shared
+            .frames_forwarded
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
+    let before = forwarded();
+    // The first read takes no reply until both of its answers are handed
+    // over, so the duplicate is kept and still waits when the second read is
+    // sent.
+    let start = hold_the_next_response_deadline(&connection);
+    let held = thread::scope(|scope| {
+        scope.spawn(|| {
+            wait_until(|| forwarded() == before + 2);
+            start.send(()).unwrap();
+        });
+        hold_worker(&connection, &operation)
+    });
+    let rx = submit(&connection, &operation, Request::GetNumeric(address(1)));
+    drop(held);
+    assert_eq!(
+        outcome(&rx),
+        Outcome::Success {
+            value: Some(ReadValue::Numeric(3)),
+            evidence: Evidence::Read
+        }
+    );
+    assert_eq!(gets.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(connection.close(TEARDOWN), CloseOutcome::Closed);
+}
+
+#[test]
+fn frames_that_answer_nothing_are_not_kept_while_a_result_is_held() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (send_rest, rest) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut requests = BufReader::new(stream).lines();
+        let mut next_uri = || {
+            let request: Value = serde_json::from_str(&requests.next().unwrap().unwrap()).unwrap();
+            uri_of(&request).to_string()
+        };
+        for data in [online(ID), firmware()] {
+            let uri = next_uri();
+            writer.write_all(&get_reply(&uri, data)).unwrap();
+        }
+        let uri = next_uri();
+        writer
+            .write_all(&get_reply(
+                &uri,
+                json!({ "current_value": 1, "response_code": 200 }),
+            ))
+            .unwrap();
+        // The rest once the read's result is held, with no reply awaited.
+        let _ = rest.recv();
+        for value in 0..20 {
+            writer
+                .write_all(&get_reply(
+                    "/vd/parameters/9:0:0",
+                    json!({ "current_value": value }),
+                ))
+                .unwrap();
+        }
+        let lost = line(
+            json!({ "vdp": { "method": "notify", "uri": "/vd/synchronize", "data": { "sync_status": "lost" } } }),
+        );
+        writer.write_all(&lost).unwrap();
+        writer.write_all(&lost).unwrap();
+        // The reader stops at the end of the stream, after the frames before it.
+        writer.shutdown(std::net::Shutdown::Write).unwrap();
+        while requests.next().is_some() {}
+    });
+    let connection = open(port, ID, &options(), &Control::new()).expect("open");
+    let operation = connection.create_operation().unwrap();
+    let held = hold_worker(&connection, &operation);
+    let forwarded = || {
+        connection
+            .shared
+            .frames_forwarded
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
+    // The read's exchange has returned: from here no frame answers anything.
+    let before = forwarded();
+    send_rest.send(()).unwrap();
+    wait_until(|| !super::lock(&connection.shared.ops).reading);
+    assert_eq!(forwarded(), before + 1, "only the first loss was kept");
+    assert_eq!(connection.lost_link(), Some(LinkLoss::UnitLost));
+    drop(held);
+    assert_eq!(connection.close(TEARDOWN), CloseOutcome::Closed);
+}
+
 /// A unit that answers each parameter request `delay` after receiving it.
 /// Submits a request whose completion callback holds the worker until the
 /// returned sender is used (or dropped): the worker takes nothing from the
@@ -1249,10 +1362,14 @@ fn scripted(end_before_write: Option<usize>) -> Scripted {
             sent_unregistrations: std::sync::atomic::AtomicU64::new(0),
             sent_gets: std::sync::atomic::AtomicU64::new(0),
             sent_sets: std::sync::atomic::AtomicU64::new(0),
+            awaiting_reply: std::sync::atomic::AtomicBool::new(false),
+            frames_numbered: std::sync::atomic::AtomicU64::new(0),
+            reply_floor: std::sync::atomic::AtomicU64::new(0),
             on_end: std::sync::Mutex::new(None),
             response_gate: std::sync::Mutex::new(None),
             first_byte_gate: std::sync::Mutex::new(None),
             receipt_gate: std::sync::Mutex::new(None),
+            frames_forwarded: std::sync::atomic::AtomicU64::new(0),
         }),
         written: Vec::new(),
         end_before_write,

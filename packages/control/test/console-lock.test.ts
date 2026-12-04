@@ -112,6 +112,32 @@ describe("Console Lock write guard (F20-L-A)", () => {
     await guard.release();
   });
 
+  it.each([
+    ["0", "none"],
+    ["1", "none"],
+    ["0", "1"],
+  ])("refuse an operation whose guard was released while its lock read was in flight (read %s, notified %s)", async (value, notified) => {
+    const t = new FakeTransport();
+    let finishRead: (record: unknown) => void = () => {};
+    t.script("getNumeric", { then: (resolve: (record: unknown) => void) => (finishRead = resolve) });
+    const c = new OperationContext(t, "URX22");
+    const guard = await ConsoleLockGuard.open(c);
+    const beginning = failureOf(guard.begin(c));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (notified !== "none") {
+      t.onRelease = () => t.notify({ kind: "numeric", address: lock, value: notified });
+    }
+    await guard.release();
+    expect(t.subscriptions[0]?.state).toBe("released");
+    finishRead(read(value));
+    // A released guard observes no lock, whatever the read returned or was notified: the operation is refused as one
+    // begun after the release, and the released guard latches nothing.
+    const failure = await beginning;
+    expect([failure?.code, failure?.phase]).toEqual(["internal_error", "preparation"]);
+    expect(guard.stop).toBeUndefined();
+    expect(trace(t)).toEqual([["getNumeric", 895, undefined]]);
+  });
+
   it("keep a failed registration's cause when its release also fails", async () => {
     const t = new FakeTransport();
     t.activation = new OperationFailureError({ code: "device_rejected", phase: "response", progress: null });
