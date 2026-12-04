@@ -15,7 +15,7 @@ Shared device knowledge for the YAMAHA URX22 / URX44 / URX44V: model capabilitie
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm version:check   # generated versions match the root package.json version
+pnpm version:check   # only the root package.json carries a version
 pnpm typecheck       # source config (no Node or DOM types) and test config
 pnpm build           # tsc emit of packages/control into dist/
 pnpm test            # vitest: packages/*/{src,test}/**/*.test.ts and scripts/**/*.test.mjs
@@ -58,7 +58,7 @@ Observing the protocol from outside — sending a request and recording what com
 
 ## Versioning and adoption
 
-- The root `package.json` `version` is the only hand-edited version; `pnpm version:write` regenerates the package and crate versions and the crate's `Cargo.lock` entry, and CI fails on drift
+- The root `package.json` `version` is the only version. The control package and the transport crate carry none (Cargo reads the crate as `0.0.0`), so a release changes that one line; `pnpm version:check` fails when either manifest carries a version again
 - A version change is a pull request that carries nothing else (`chore(release): X.Y.Z`). A released tag `vX.Y.Z` matches that version and is never moved or rewritten
 - A change lands here first; each application adopts a pinned commit in its own pull request with its own checks. A green run here is not evidence for either application. Fixes are never made inside a consumer's submodule checkout
 

@@ -31,7 +31,7 @@ cargo test --workspace --locked
 
 ## Versioning
 
-The root `package.json` `version` is the only hand-edited version. `pnpm version:write` regenerates the package and crate versions and the crate's `Cargo.lock` entry from it, and `pnpm version:check` fails when any of them differs.
+The root `package.json` `version` is the only version. The control package and the transport crate carry none of their own (Cargo reads the crate as `0.0.0`), and `pnpm version:check` fails when either of them carries one again.
 
 ## Contributing
 

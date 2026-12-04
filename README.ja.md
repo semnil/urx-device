@@ -31,7 +31,7 @@ cargo test --workspace --locked
 
 ## 版
 
-手で書き換える版はルートの `package.json` の `version` だけ。`pnpm version:write` がパッケージとクレートの版と、`Cargo.lock` のクレートの項目の版をそこから作り直し、`pnpm version:check` はどれかが違うと失敗する。
+版はルートの `package.json` の `version` だけ。制御パッケージと transport クレートは自分の版を持たず（Cargo はこのクレートを `0.0.0` として読む）、どちらかがまた版を持つと `pnpm version:check` が失敗する。
 
 ## 協力
 

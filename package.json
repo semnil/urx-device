@@ -14,8 +14,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "version:check": "node scripts/version.mjs --check",
-    "version:write": "node scripts/version.mjs --write"
+    "version:check": "node scripts/version.mjs --check"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
