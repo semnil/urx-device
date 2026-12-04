@@ -166,15 +166,14 @@ export type OmissionReason = "excluded_by_scope" | "not_writable" | "inactive_ba
  */
 export type CurrentScope = "all" | "scene";
 
-type Addressed = { readonly paramId: number | { readonly left: number; readonly right: number } } | undefined;
+type Addressed = { readonly paramId: number | { readonly left: number; readonly right: number } };
 
 /** The parameter IDs an address names: one, or one per side. */
-const paramIdsOf = (at: Addressed): number[] =>
-  at === undefined ? [] : typeof at.paramId === "number" ? [at.paramId] : [at.paramId.left, at.paramId.right];
+const paramIdsOf = (at: Addressed): number[] => (typeof at.paramId === "number" ? [at.paramId] : [at.paramId.left, at.paramId.right]);
 
 /** The parameter IDs of MONITOR 1/2's addresses in a bus setting's address table. */
-const monitorParamIds = (address: { readonly [bus: string]: Addressed }): number[] =>
-  [address["monitor-1"], address["monitor-2"]].flatMap(paramIdsOf);
+const monitorParamIds = (address: { readonly [bus: string]: Addressed | undefined }): number[] =>
+  [address["monitor-1"], address["monitor-2"]].filter((at) => at !== undefined).flatMap(paramIdsOf);
 
 /**
  * The parameters a device scene leaves as they are (the boundary since
