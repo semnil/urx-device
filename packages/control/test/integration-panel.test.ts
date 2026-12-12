@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { MONO_CHANNELS, STEREO_CHANNELS } from "../src/catalog/channels.js";
-import { KNOB_RULES } from "../src/catalog/integration-panel.js";
+import { INTEGRATION_RULES, KNOB_RULES } from "../src/catalog/integration-panel.js";
 import { MODELS } from "../src/catalog/models.js";
 import { OperationContext } from "../src/operations/context.js";
+import { codecOf } from "../src/operations/rules.js";
 import { operationFailureOf } from "../src/operations/failure.js";
 import { dryRunSetting, dryRunSettingAfter, previewSetting, readSetting, writeSetting, type ReadArgs, type WriteArgs } from "../src/operations/registry.js";
 import { readStoredValues, settingHandlers, writeAddressesOf, writeStoredValues } from "../src/operations/registry.js";
@@ -291,6 +292,14 @@ describe("LCD selection (F13-L, F13-L-B)", () => {
       await writeAny(new OperationContext(transport, model), "panel.stereo-selection", {}, "channel-5-right");
       expect(transport.calls.map((call) => call.value), model).toEqual([raw]);
     }
+  });
+
+  it("name a bus but no channel through a codec built for no model", () => {
+    // The codec's channels are the model's; the buses are every model's alike.
+    const codec = codecOf(INTEGRATION_RULES["panel.stereo-selection"].value);
+    expect(["0", "256", "770"].map((raw) => codec.decode(raw))).toEqual(["unmapped", "unmapped", "fx-2"]);
+    expect(["channel-1", "channel-5-left"].map((token) => codec.plan(token))).toEqual([undefined, undefined]);
+    expect(codec.plan("mix-1")).toEqual({ planned: "mix-1", raw: "1280" });
   });
 
   it("refuse anything that names no element of the model as invalid, before any request", async () => {
