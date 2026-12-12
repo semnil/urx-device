@@ -323,8 +323,10 @@ export type RecorderState = "stopped" | "playing" | "playback-paused" | "recordi
 export type SendsTarget = "stereo" | "fx-1" | "fx-2" | "mix-1" | "mix-2";
 /** A fixed stereo channel, by its first number (C12), and a side, as the LCD selects them (F13-L). */
 export type StereoSide = `channel-${number}-${"left" | "right"}`;
-/** The LCD's selection: a fixed stereo channel and side, or `unmapped` for any other element (F13-L). */
-export type StereoSelection = StereoSide | "unmapped";
+/** An element the LCD selects: a mono channel, a fixed stereo channel and side, or a bus (F13-L-B). */
+export type LcdElement = `channel-${number}` | StereoSide | "fx-1" | "fx-2" | "stereo" | "stream" | "mix-1" | "mix-2";
+/** The LCD's selection: an element, or `unmapped` for a value that names none (F13-L, F13-L-B). */
+export type StereoSelection = LcdElement | "unmapped";
 
 /** Device utility enums (F11-U, F11-H). */
 export type DeviceLanguage = "en" | "ja" | "zh-cn";
@@ -624,7 +626,7 @@ export interface SettingTypes {
   "integration.active": { target: DeviceTarget; value: boolean };
   "integration.post-fader-source": { target: BusTarget; value: "mix-1" | "mix-2" };
   "panel.sends-target": { target: DeviceTarget; value: SendsTarget };
-  "panel.stereo-selection": { target: DeviceTarget; value: StereoSelection; input: StereoSide };
+  "panel.stereo-selection": { target: DeviceTarget; value: StereoSelection; input: LcdElement };
   "scene.current": { target: DeviceTarget; value: string };
   "scene.cursor": { target: DeviceTarget; value: string };
   "recorder.state": { target: DeviceTarget; value: RecorderState };

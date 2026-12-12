@@ -170,6 +170,7 @@ export type {
   KnobAssignmentReading,
   KnobTarget,
   SendsTarget,
+  LcdElement,
   StereoSelection,
   StereoSide,
   RecorderState,
