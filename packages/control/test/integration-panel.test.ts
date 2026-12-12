@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STEREO_CHANNELS } from "../src/catalog/channels.js";
+import { MONO_CHANNELS, STEREO_CHANNELS } from "../src/catalog/channels.js";
 import { KNOB_RULES } from "../src/catalog/integration-panel.js";
 import { MODELS } from "../src/catalog/models.js";
 import { OperationContext } from "../src/operations/context.js";
@@ -226,7 +226,7 @@ describe("integration and SEND display target (F12-I, F13-S)", () => {
   });
 });
 
-describe("LCD stereo selection (F13-L)", () => {
+describe("LCD selection (F13-L, F13-L-B)", () => {
   /** Each model's eight block-1 values: 256 + 2p left, 257 + 2p right, p the fixed stereo position. */
   const mapped = (model: (typeof MODELS)[number]) =>
     STEREO_CHANNELS[model].flatMap((channel, p) => [
@@ -234,14 +234,28 @@ describe("LCD stereo selection (F13-L)", () => {
       [`${257 + 2 * p}`, `channel-${channel}-right`],
     ]);
 
-  it("read each model's block-1 values as its fixed stereo channels and sides, and every other value in the domain as unmapped", async () => {
+  /** Each model's mono channels at their positions from 0, and the buses' values (F13-L-B). */
+  const elements = (model: (typeof MODELS)[number]) => [
+    ...MONO_CHANNELS[model].map((channel, p) => [`${p}`, `channel-${channel}`]),
+    ["768", "fx-1"],
+    ["770", "fx-2"],
+    ["1024", "stereo"],
+    ["1026", "stream"],
+    ["1280", "mix-1"],
+    ["1282", "mix-2"],
+  ];
+
+  it("read each model's elements by their values, and every other value in the domain as unmapped", async () => {
     expect(mapped("URX22").map(([, token]) => token)).toEqual([
       "channel-3-left", "channel-3-right", "channel-5-left", "channel-5-right",
       "channel-7-left", "channel-7-right", "channel-9-left", "channel-9-right",
     ]);
     expect(mapped("URX44V").map(([raw, token]) => `${raw} ${token}`).slice(0, 2)).toEqual(["256 channel-5-left", "257 channel-5-right"]);
     for (const model of MODELS) {
-      const cases = [...mapped(model), ...["0", "1", "3", "255", "264", "265", "512", "768", "1024", "1280", "1282", "65535"].map((raw) => [raw, "unmapped"])];
+      // The second slot of a two-channel bus, blocks 2, 6 and 7, and positions no element is at.
+      const others = ["4", "255", "264", "265", "512", "769", "771", "772", "1025", "1027", "1281", "1283", "1536", "1538", "1792", "65535"];
+      if (model === "URX22") others.push("2", "3");
+      const cases = [...mapped(model), ...elements(model), ...others.map((raw) => [raw, "unmapped"])];
       for (const [raw, token] of cases) {
         const transport = new FakeTransport().script("getNumeric", read(raw as string));
         expect((await readAny(new OperationContext(transport, model), "panel.stereo-selection", {})).value, `${model} ${raw}`).toBe(token);
@@ -256,9 +270,9 @@ describe("LCD stereo selection (F13-L)", () => {
     }
   });
 
-  it("write a fixed stereo channel and side once at 762 with no read first, on every model", async () => {
+  it("write each element once at 762 with no read first, on every model", async () => {
     for (const model of MODELS) {
-      for (const [raw, token] of mapped(model)) {
+      for (const [raw, token] of [...mapped(model), ...elements(model)]) {
         const transport = new FakeTransport().script("setNumeric", accepted);
         const result = await writeAny(new OperationContext(transport, model), "panel.stereo-selection", {}, token);
         expect([result.requested, result.planned], `${model} ${token}`).toEqual([token, token]);
@@ -279,12 +293,18 @@ describe("LCD stereo selection (F13-L)", () => {
     }
   });
 
-  it("refuse a mono channel as unsupported, and anything else that is no fixed stereo channel and side as invalid, before any request", async () => {
+  it("refuse anything that names no element of the model as invalid, before any request", async () => {
     const cases: [(typeof MODELS)[number], unknown, string][] = [
-      ["URX22", "channel-1-left", "unsupported_operation"],
-      ["URX22", "channel-2-right", "unsupported_operation"],
-      ["URX44", "channel-3-left", "unsupported_operation"],
-      ["URX44V", "channel-4-right", "unsupported_operation"],
+      // A side on a mono channel, and a fixed stereo channel without one.
+      ["URX22", "channel-1-left", "invalid_input"],
+      ["URX44V", "channel-4-right", "invalid_input"],
+      ["URX22", "channel-3", "invalid_input"],
+      ["URX44V", "channel-5", "invalid_input"],
+      // A mono channel the model lacks, and bus tokens the selection does not name.
+      ["URX22", "channel-4", "invalid_input"],
+      ["URX44", "fx1", "invalid_input"],
+      ["URX44", "monitor-1", "invalid_input"],
+      ["URX44", "mix-3", "invalid_input"],
       // A second member of a fixed stereo channel, or a channel number the model lacks.
       ["URX22", "channel-4-left", "invalid_input"],
       ["URX22", "channel-10-right", "invalid_input"],

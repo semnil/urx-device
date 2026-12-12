@@ -227,7 +227,7 @@ function portChoiceCodec(rule: PortChoiceRule, model: string): Codec {
   };
 }
 
-/** The codec of `rule` on `model` (a port choice, a selector's model-listed choices and the stereo selection depend on the model). */
+/** The codec of `rule` on `model` (a port choice, a selector's model-listed choices and the LCD selection depend on the model). */
 export function codecOf(rule: ValueRule, model = ""): Codec {
   switch (rule.kind) {
     case "flag":
@@ -271,7 +271,8 @@ export function codecOf(rule: ValueRule, model = ""): Codec {
       };
     }
     case "stereo-selection": {
-      // The model's fixed stereo channels in position order, by first channel number (C12).
+      // The model's mono and fixed stereo channels in position order, by channel number (C12).
+      const mono = isModel(model) ? MONO_CHANNELS[model] : [];
       const stereo = isModel(model) ? STEREO_CHANNELS[model] : [];
       return {
         text: false,
@@ -280,19 +281,32 @@ export function codecOf(rule: ValueRule, model = ""): Codec {
           if (!/^(0|[1-9][0-9]*)$/.test(raw) || Number(raw) > rule.max) {
             return undefined;
           }
+          const bus = rule.buses.find((each) => each.raw === raw);
+          if (bus !== undefined) {
+            return bus.token;
+          }
+          const monoChannel = mono[Number(raw) - rule.monoBase];
+          if (Number(raw) >= rule.monoBase && monoChannel !== undefined) {
+            return `channel-${monoChannel}`;
+          }
           const index = Number(raw) - rule.base;
           const channel = index >= 0 && index < 2 * stereo.length ? stereo[Math.floor(index / 2)] : undefined;
           return channel === undefined ? rule.unmapped : `channel-${channel}-${index % 2 === 0 ? "left" : "right"}`;
         },
         plan: (value) => {
-          const match = typeof value === "string" ? /^channel-([1-9][0-9]*)-(left|right)$/.exec(value) : null;
+          const bus = rule.buses.find((each) => each.token === value);
+          if (bus !== undefined) {
+            return { planned: value, raw: bus.raw };
+          }
+          const match = typeof value === "string" ? /^channel-([1-9][0-9]*)(?:-(left|right))?$/.exec(value) : null;
           const channel = match === null || !isModel(model) ? undefined : channelIndex(model, Number(match[1]));
-          // A channel number the model lacks (a second member of a stereo channel included) is invalid; a mono one unsupported.
-          if (match === null || channel === undefined) {
+          // A channel number the model lacks (a second member of a stereo channel included) is invalid, and so is a
+          // side on a mono channel or a fixed stereo channel without one.
+          if (match === null || channel === undefined || (channel.kind === "stereo") !== (match[2] !== undefined)) {
             return undefined;
           }
-          if (channel.kind !== "stereo") {
-            return "unsupported";
+          if (channel.kind === "mono") {
+            return { planned: value, raw: `${rule.monoBase + mono.indexOf(Number(match[1]))}` };
           }
           return { planned: value, raw: `${rule.base + 2 * channel.index + (match[2] === "right" ? 1 : 0)}` };
         },
@@ -1548,7 +1562,7 @@ export function deviceRuleSetting<V, I = V>(rule: DeviceSettingRule) {
   const resolve = (model: string, target: unknown) => {
     const known = modelOf(model);
     targetOf<object>(target, []);
-    // The model's codec: a value rule may map raw values per model (the LCD's stereo selection).
+    // The model's codec: a value rule may map raw values per model (the LCD selection).
     return rule.models === undefined || rule.models.includes(known)
       ? { at: address(rule.address.paramId, rule.address.y), codec: codecOf(rule.value, known) }
       : refuse("unsupported_operation");

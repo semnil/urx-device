@@ -3,6 +3,7 @@
 // operations build their checks and conversions from these rules, and help or
 // completion read the same rules offline, so neither restates them.
 
+import type { BUS_TOKENS } from "./buses.js";
 import type { ChannelKind } from "./channels.js";
 import type { RecallSafeRule } from "./recall-safe.js";
 
@@ -157,18 +158,22 @@ export interface NumericSetRule {
 }
 
 /**
- * The LCD's selected stereo channel and side (F13-L): raw an integer 0…`max`.
+ * The LCD's selected element (F13-L, F13-L-B): raw an integer 0…`max`.
  * `base` + 2p (left) and `base` + 2p + 1 (right) name the model's fixed
  * stereo channel at position p, read as `channel-N-left` / `channel-N-right`
- * with N its first channel number (C12); every other raw in the domain reads
- * `unmapped`. A write names a fixed stereo channel and side: a mono channel is
- * unsupported, and `unmapped`, a channel number the model lacks or any other
- * value is invalid.
+ * with N its first channel number (C12); `monoBase` + p names the model's mono
+ * channel at position p, read as `channel-N`; each of `buses` names a bus by
+ * its raw. Every other raw in the domain reads `unmapped`. A write names one of
+ * those elements: `unmapped`, a channel number the model lacks, a side on a
+ * mono channel, a fixed stereo channel without one, or any other value is
+ * invalid.
  */
 export interface StereoSelectionRule {
   readonly kind: "stereo-selection";
   readonly max: number;
   readonly base: number;
+  readonly monoBase: number;
+  readonly buses: readonly { readonly token: (typeof BUS_TOKENS)[number]; readonly raw: string }[];
   readonly unmapped: string;
 }
 
