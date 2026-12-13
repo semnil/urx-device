@@ -16,3 +16,4 @@ export const busPeqBandGain = busBandRuleSetting<number>(rules["bus.peq.band.gai
 export const busPeqOneKnobOn = busRuleSetting<boolean>(rules["bus.peq.one-knob.on"]);
 export const busPeqOneKnobType = busRuleSetting<EqOneKnobType>(rules["bus.peq.one-knob.type"]);
 export const busPeqOneKnobLevel = busRuleSetting<number>(rules["bus.peq.one-knob.level"]);
+export const busPeqOneKnobBaseGain = busBandRuleSetting<number>(rules["bus.peq.one-knob.base-gain"]);

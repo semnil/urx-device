@@ -17,3 +17,4 @@ export const eqBandGain = bandRuleSetting<number>(rules["channel.eq.band.gain"])
 export const eqOneKnobOn = ruleSetting<boolean>(rules["channel.eq.one-knob.on"]);
 export const eqOneKnobType = ruleSetting<EqOneKnobType>(rules["channel.eq.one-knob.type"]);
 export const eqOneKnobLevel = ruleSetting<number>(rules["channel.eq.one-knob.level"]);
+export const eqOneKnobBaseGain = bandRuleSetting<number>(rules["channel.eq.one-knob.base-gain"]);

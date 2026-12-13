@@ -88,6 +88,7 @@ export const settingDefinitions = frozen({
   "channel.eq.one-knob.on": { readable: true, writable: true, rule: EQ_RULES["channel.eq.one-knob.on"] },
   "channel.eq.one-knob.type": { readable: true, writable: true, rule: EQ_RULES["channel.eq.one-knob.type"] },
   "channel.eq.one-knob.level": { readable: true, writable: true, rule: EQ_RULES["channel.eq.one-knob.level"] },
+  "channel.eq.one-knob.base-gain": { readable: true, writable: true, rule: EQ_RULES["channel.eq.one-knob.base-gain"] },
   "channel.ssmcs.preset": { readable: true, writable: true, rule: SSMCS_RULES["channel.ssmcs.preset"] },
   "channel.ssmcs.comp-drive": { readable: true, writable: true, rule: SSMCS_RULES["channel.ssmcs.comp-drive"] },
   "channel.ssmcs.morphing": { readable: true, writable: true, rule: SSMCS_RULES["channel.ssmcs.morphing"] },
@@ -147,6 +148,7 @@ export const settingDefinitions = frozen({
   "bus.peq.one-knob.on": { readable: true, writable: true, rule: OUTPUT_PEQ_RULES["bus.peq.one-knob.on"] },
   "bus.peq.one-knob.type": { readable: true, writable: true, rule: OUTPUT_PEQ_RULES["bus.peq.one-knob.type"] },
   "bus.peq.one-knob.level": { readable: true, writable: true, rule: OUTPUT_PEQ_RULES["bus.peq.one-knob.level"] },
+  "bus.peq.one-knob.base-gain": { readable: true, writable: true, rule: OUTPUT_PEQ_RULES["bus.peq.one-knob.base-gain"] },
   "bus.delay.on": { readable: true, writable: true, rule: STREAM_DELAY_RULES["bus.delay.on"] },
   "bus.delay.time": { readable: true, writable: true, rule: STREAM_DELAY_RULES["bus.delay.time"] },
   "bus.delay.frame-rate": { readable: true, writable: true, rule: STREAM_DELAY_RULES["bus.delay.frame-rate"] },
@@ -528,6 +530,7 @@ export interface SettingTypes {
   "channel.eq.one-knob.on": { target: ChannelTarget; value: boolean };
   "channel.eq.one-knob.type": { target: ChannelTarget; value: EqOneKnobType };
   "channel.eq.one-knob.level": { target: ChannelTarget; value: number };
+  "channel.eq.one-knob.base-gain": { target: ChannelBandTarget; value: number };
   "channel.ssmcs.preset": { target: ChannelTarget; value: number };
   "channel.ssmcs.comp-drive": { target: ChannelTarget; value: number };
   "channel.ssmcs.morphing": { target: ChannelTarget; value: number };
@@ -587,6 +590,7 @@ export interface SettingTypes {
   "bus.peq.one-knob.on": { target: BusTarget; value: boolean };
   "bus.peq.one-knob.type": { target: BusTarget; value: EqOneKnobType };
   "bus.peq.one-knob.level": { target: BusTarget; value: number };
+  "bus.peq.one-knob.base-gain": { target: BusBandTarget; value: number };
   "bus.delay.on": { target: BusTarget; value: boolean };
   "bus.delay.time": { target: BusTarget; value: number };
   "bus.delay.frame-rate": { target: BusTarget; value: string };

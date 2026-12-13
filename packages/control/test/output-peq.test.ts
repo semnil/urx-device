@@ -55,6 +55,19 @@ describe("output PEQ (F07-P)", () => {
         expect((await readAny(new OperationContext(transport, "URX44"), `bus.peq.one-knob.${field}`, { bus })).value).toBe(value);
         expect(transport.calls[0]?.address).toEqual({ paramId: anchor + offset, x: "0", y: `${y}` });
       }
+      // The 1-knob's base gains: the second band bank's gain slots, 29 + 5i after the anchor (F07-P-B), read and
+      // written once at the representative.
+      for (const [ordinal, band] of EQ_BANDS.entries()) {
+        const transport = new FakeTransport().script("getNumeric", read("-840")).script("setNumeric", accepted);
+        const c = new OperationContext(transport, "URX44");
+        expect((await readAny(c, "bus.peq.one-knob.base-gain", { bus, band })).value, `${bus} ${band} base gain`).toBe(-8.4);
+        await writeAny(c, "bus.peq.one-knob.base-gain", { bus, band }, 5.6);
+        const addressed = { paramId: anchor + 29 + 5 * ordinal, x: "0", y: `${y}` };
+        expect(transport.calls.map(({ address, value: sent }) => ({ address, sent })), `${bus} ${band} base gain`).toEqual([
+          { address: addressed, sent: undefined },
+          { address: addressed, sent: "560" },
+        ]);
+      }
     }
   });
 
@@ -88,10 +101,13 @@ describe("output PEQ (F07-P)", () => {
     expect([plan("bus.peq.band.q", 0.715), plan("bus.peq.band.frequency", 1000.45), plan("bus.peq.band.gain", -2.375)]).toEqual([0.71, 1000.4, -2.38]);
     expect(() => plan("bus.peq.band.type", "lpf", "low")).toThrow();
     expect(() => plan("bus.peq.band.gain", 18.01)).toThrow(/invalid_input/);
+    expect([plan("bus.peq.one-knob.base-gain", -2.375), plan("bus.peq.one-knob.base-gain", -18), plan("bus.peq.one-knob.base-gain", 18)]).toEqual([-2.38, -18, 18]);
+    expect(() => plan("bus.peq.one-knob.base-gain", -18.01)).toThrow(/invalid_input/);
     for (const [raw, id] of [
       ["1601", "bus.peq.band.q"],
       ["199", "bus.peq.band.frequency"],
       ["3", "bus.peq.band.type"],
+      ["1801", "bus.peq.one-knob.base-gain"],
     ] as const) {
       const transport = new FakeTransport().script("getNumeric", read(raw));
       expect((await failureOf(readAny(new OperationContext(transport, "URX44"), id, { bus: "stereo", band: "low" })))?.code, raw).toBe("invalid_response");
@@ -104,6 +120,9 @@ describe("output PEQ (F07-P)", () => {
       ["bus.peq.band.gain", { bus: "stereo", band: "mid" }, "invalid_input"],
       ["bus.peq.band.gain", { bus: "stereo", band: "low", side: "left" }, "invalid_input"],
       ["bus.peq.one-knob.on", { bus: "stereo", band: "low" }, "invalid_input"],
+      ["bus.peq.one-knob.base-gain", { bus: "fx-1", band: "low" }, "unsupported_operation"],
+      ["bus.peq.one-knob.base-gain", { bus: "stereo" }, "invalid_input"],
+      ["bus.peq.one-knob.base-gain", { bus: "stereo", band: "low", side: "left" }, "invalid_input"],
     ] as const) {
       expect((await failureOf(readAny(c, id, target)))?.code, JSON.stringify(target)).toBe(code);
     }

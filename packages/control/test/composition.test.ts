@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MONO_CHANNELS } from "../src/catalog/channels.js";
+import { EQ_BANDS } from "../src/catalog/eq.js";
 import { FX_RETURN_RULES } from "../src/catalog/fx-return.js";
 import { INSERT_FX_PARAMETER_RULES } from "../src/catalog/insert-fx.js";
 import type { InsertEffectRule } from "../src/catalog/rules.js";
@@ -971,6 +972,31 @@ describe("CURRENT composition (K36, F18)", () => {
     const file = synthesize("URX22");
     (file.current.params as Map<number, unknown>).delete(139);
     expect(operationFailureOf((() => { try { planCurrent(file, "URX22"); } catch (error) { return error; } return undefined; })())?.code).toBe("invalid_input");
+  });
+
+  it("write the EQ 1-knob's base gains once each, after its Type and before its Level, whatever the file's 1-knob (F04-E-B, F07-P-B)", () => {
+    // Channel 1 (mono, anchor 44) and STEREO (anchor 498): the base gains at anchor + 29 + 5i, stored here as -8.4 dB.
+    const stored = Object.fromEntries([73, 78, 83, 88, 527, 532, 537, 542].map((paramId) => [`${paramId}:0`, -840]));
+    for (const [label, overrides] of [
+      ["off", stored],
+      ["on", { ...stored, "46:0": 1, "500:0": 1 }],
+    ] as const) {
+      const plan = planCurrent(synthesize("URX22", overrides), "URX22");
+      for (const [prefix, target] of [
+        ["channel.eq", { channel: 1 }],
+        ["bus.peq", { bus: "stereo" }],
+      ] as const) {
+        const own = plan.steps.filter((s) => Object.entries(target).every(([k, v]) => (s.target as Record<string, unknown>)[k] === v));
+        const at = (setting: string) => own.findIndex((s) => s.setting === setting);
+        const base = own.filter((s) => s.setting === `${prefix}.one-knob.base-gain`);
+        expect(base.map((s) => [(s.target as { band: string }).band, s.requested]), `${label} ${prefix}`).toEqual(EQ_BANDS.map((band) => [band, -8.4]));
+        for (const step of base) {
+          expect(own.indexOf(step), `${label} ${prefix}`).toBeGreaterThan(at(`${prefix}.one-knob.type`));
+          expect(own.indexOf(step), `${label} ${prefix}`).toBeLessThan(at(`${prefix}.one-knob.level`));
+        }
+        expect(plan.omissions.filter((o) => o.setting === `${prefix}.one-knob.base-gain`), `${label} ${prefix}`).toEqual([]);
+      }
+    }
   });
 
   // F18-I-C-A with F18-B-A: every mono channel's internal Threshold and Makeup, in either file mode, right after
