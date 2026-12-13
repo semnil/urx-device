@@ -70,6 +70,15 @@ describe("ordinary EQ (F04-E)", () => {
             { paramId: anchor + offset, x: "0", y },
           ]);
         }
+        // The 1-knob's base curve: the gain slot of the second band bank, 25 after the anchor (F04-E-B).
+        for (const [ordinal, band] of EQ_BANDS.entries()) {
+          const transport = new FakeTransport().script("getNumeric", read("-450"));
+          transport.timers = false;
+          expect((await readAny(new OperationContext(transport, model), "channel.eq.one-knob.base-gain", { channel, band })).value).toBe(-4.5);
+          expect(transport.calls.map((call) => call.address), `${model} ${channel} ${band} base gain`).toEqual([
+            { paramId: anchor + 29 + 5 * ordinal, x: "0", y },
+          ]);
+        }
       }
     }
   });
@@ -84,6 +93,9 @@ describe("ordinary EQ (F04-E)", () => {
       ["channel.eq.one-knob.on", { channel: 3 }, false, { paramId: 46, value: "0" }],
       ["channel.eq.one-knob.type", { channel: 9 }, "loudness", { paramId: 216, value: "2" }],
       ["channel.eq.one-knob.level", { channel: 4 }, 37, { paramId: 48, value: "37" }],
+      ["channel.eq.one-knob.base-gain", { channel: 3, band: "low" }, -8.4, { paramId: 73, value: "-840" }],
+      ["channel.eq.one-knob.base-gain", { channel: 3, band: "high" }, 8.4, { paramId: 88, value: "840" }],
+      ["channel.eq.one-knob.base-gain", { channel: 5, band: "high-mid" }, 18, { paramId: 252, value: "1800" }],
     ] as const;
     for (const [id, target, value, expected] of cases) {
       const transport = new FakeTransport().script("setNumeric", accepted);
@@ -107,6 +119,8 @@ describe("ordinary EQ (F04-E)", () => {
     }
     for (const target of [{ channel: 1 }, { channel: 1, band: "mid" }, { channel: 1, band: 0 }, { channel: 1, band: "low", side: "left" }]) {
       expect((await failureOf(readAny(c, "channel.eq.band.gain", target)))?.code, JSON.stringify(target)).toBe("invalid_input");
+      expect((await failureOf(readAny(c, "channel.eq.one-knob.base-gain", target)))?.code, JSON.stringify(target)).toBe("invalid_input");
+      expect((await failureOf(writeAny(c, "channel.eq.one-knob.base-gain", target, 0)))?.code, JSON.stringify(target)).toBe("invalid_input");
     }
     for (const target of [{ channel: 1, band: "low" }, { channel: 5, side: "right" }, { channel: 6 }]) {
       expect((await failureOf(readAny(c, "channel.eq.one-knob.level", target)))?.code, JSON.stringify(target)).toBe(
@@ -135,6 +149,7 @@ describe("ordinary EQ (F04-E)", () => {
       ["channel.eq.band.q", 0.5, 16, 0.01, [0.71, 0.715, 0.7151], [0.71, 0.71, 0.72]],
       ["channel.eq.band.frequency", 20, 20000, 0.1, [1000.4, 1000.45, 1000.4501], [1000.4, 1000.4, 1000.5]],
       ["channel.eq.band.gain", -18, 18, 0.01, [-2.37, -2.375, -2.3751], [-2.37, -2.38, -2.38]],
+      ["channel.eq.one-knob.base-gain", -18, 18, 0.01, [-2.37, -2.375, -2.3751], [-2.37, -2.38, -2.38]],
     ] as const;
     for (const [id, min, max, step, inputs, planned] of steps) {
       expect(plan(id, min), id).toBe(min);
@@ -162,6 +177,9 @@ describe("ordinary EQ (F04-E)", () => {
       ["channel.eq.band.frequency", "high", "10003", 1000.3],
       ["channel.eq.band.gain", "low-mid", "-1800", -18],
       ["channel.eq.band.gain", "low-mid", "1799", 17.99],
+      ["channel.eq.one-knob.base-gain", "low", "-1800", -18],
+      ["channel.eq.one-knob.base-gain", "high", "1800", 18],
+      ["channel.eq.one-knob.base-gain", "high-mid", "-37", -0.37],
       ["channel.eq.band.type", "low", "0", "peaking"],
       ["channel.eq.band.type", "low", "2", "hpf"],
       ["channel.eq.band.type", "high", "2", "lpf"],
@@ -179,6 +197,8 @@ describe("ordinary EQ (F04-E)", () => {
       ["channel.eq.band.frequency", "199"],
       ["channel.eq.band.frequency", "200001"],
       ["channel.eq.band.gain", "1801"],
+      ["channel.eq.one-knob.base-gain", "1801"],
+      ["channel.eq.one-knob.base-gain", "-1801"],
       ["channel.eq.band.type", "3"],
       ["channel.eq.band.on", "2"],
     ] as const;
@@ -216,6 +236,7 @@ describe("ordinary EQ (F04-E)", () => {
       ["channel.eq.band.q", 50, 1600, 100],
       ["channel.eq.band.frequency", 200, 200000, 10],
       ["channel.eq.band.gain", -1800, 1800, 100],
+      ["channel.eq.one-knob.base-gain", -1800, 1800, 100],
     ] as const) {
       const raws: string[] = [];
       const values: number[] = [];

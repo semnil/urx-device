@@ -65,6 +65,9 @@ const PARTNER_LINKED: Case[] = [
       ["bus.peq.band.q", { bus, band }, 2, base + 2, y, "200"],
       ["bus.peq.band.frequency", { bus, band }, 500, base + 3, y, "5000"],
       ["bus.peq.band.gain", { bus, band }, -3, base + 4, y, "-300"],
+      // The 1-knob's base gain: the gain slot of the second band bank, 20 after the first (F07-P-B; a y=0 write
+      // moved y=1 on the URX44V).
+      ["bus.peq.one-knob.base-gain", { bus, band }, -3, base + 24, y, "-300"],
     ]),
     ["bus.peq.band.type", { bus, band: "low" }, "peaking", 597, y, "0"],
     ["bus.peq.band.type", { bus, band: "high" }, "peaking", 612, y, "0"],

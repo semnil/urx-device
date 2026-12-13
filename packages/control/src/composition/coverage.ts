@@ -44,10 +44,11 @@ export const PHASES: readonly { readonly phase: number; readonly settings: reado
       "channel.comp.gain",
       "channel.comp.attack",
       "channel.comp.release",
-      // Ordinary PEQ (F18-O): 1-knob, type, level, then the bands.
+      // Ordinary PEQ (F18-O): 1-knob, type, the base gains the level computes from (F04-E-B), level, then the bands.
       "channel.eq.on",
       "channel.eq.one-knob.on",
       "channel.eq.one-knob.type",
+      "channel.eq.one-knob.base-gain",
       "channel.eq.one-knob.level",
       "channel.eq.band.on",
       "channel.eq.band.type",
@@ -85,7 +86,7 @@ export const PHASES: readonly { readonly phase: number; readonly settings: reado
       "channel.ducker.decay",
     ],
   },
-  // F18-G: Type, overall On, PEQ (1-knob first), then GEQ.
+  // F18-G: Type, overall On, PEQ (1-knob first, its base gains before its level: F07-P-B), then GEQ.
   {
     phase: 5,
     settings: [
@@ -93,6 +94,7 @@ export const PHASES: readonly { readonly phase: number; readonly settings: reado
       "bus.eq.on",
       "bus.peq.one-knob.on",
       "bus.peq.one-knob.type",
+      "bus.peq.one-knob.base-gain",
       "bus.peq.one-knob.level",
       "bus.peq.band.on",
       "bus.peq.band.type",

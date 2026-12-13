@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  settingDefinitions,
   settingIds,
   type ChannelTarget,
   type InputTarget,
   type SettingId,
+  type SettingTypes,
   type SourceTarget,
 } from "../src/catalog/settings.js";
 import { OperationContext } from "../src/operations/context.js";
@@ -11,11 +13,14 @@ import { previewSetting, readSetting, writeSetting, type ReadArgs } from "../src
 import { FakeTransport } from "./fake-transport.js";
 
 // Type-level checks: each line marked @ts-expect-error must fail to compile.
-// The channel settings whose target is the channel alone: not a band one, nor an Insert-FX parameter (it also names an effect and a parameter).
-type ChannelId = Exclude<Extract<SettingId, `channel.${string}`>, `${string}.band.${string}` | "channel.insert-fx.parameter">;
-// The catalog's channel settings, filtered by name only (band settings take a band):
-// every one accepts a plain channel target.
-const channelIds = settingIds().filter((id): id is ChannelId => id.startsWith("channel.") && !id.includes(".band.") && id !== "channel.insert-fx.parameter");
+// The channel settings that take the channel alone: not a band one, nor an Insert-FX parameter (it also names an effect and a parameter).
+type ChannelId = {
+  [K in Extract<SettingId, `channel.${string}`>]: ChannelTarget extends SettingTypes[K]["target"] ? K : never;
+}[Extract<SettingId, `channel.${string}`>];
+// The catalog's channel settings whose rule takes no band, effect or parameter: every one accepts a plain channel target.
+const channelIds = settingIds().filter(
+  (id): id is ChannelId => id.startsWith("channel.") && !["channel-band", "insert-parameter"].includes(settingDefinitions[id].rule.target),
+);
 
 describe("registry argument types", () => {
   it("bind each ID to its own target and value", () => {
