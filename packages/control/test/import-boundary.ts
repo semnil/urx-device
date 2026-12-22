@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { SyntaxKind, type Node } from "typescript/unstable/ast";
-import { API } from "typescript/unstable/sync";
+import { SyntaxKind, type Node } from "typescript/ast";
+import { API } from "typescript/sync";
 
 const typescriptDir = dirname(createRequire(import.meta.url).resolve("typescript/package.json"));
 const tsc = join(typescriptDir, "bin", "tsc");
@@ -79,8 +79,8 @@ export function specifierViolations(packageDir: string): string[] {
   const violations: string[] = [];
   const api = new API({ cwd: packageDir });
   try {
-    const snapshot = api.updateSnapshot({ openProject: config });
-    const program = snapshot.getProject(config)?.program;
+    const snapshot = api.createSnapshot({ openProjects: [config] });
+    const program = snapshot.getConfiguredProject(config)?.program;
     if (program === undefined) {
       throw new Error(`no TypeScript project for ${config}`);
     }
