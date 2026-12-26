@@ -9,7 +9,7 @@ Shared device knowledge for the YAMAHA URX22 / URX44 / URX44V: model capabilitie
 - `packages/control` — `@urx/device-control`. `src/catalog/` holds definitions and codecs; `src/operations/` holds operations over a transport the caller supplies. The catalog never imports operations
 - `crates/transport` — `urx-device-transport`: discovery, connections, request/reply matching, notifications and subscriptions
 - `scripts/` — repository tooling: `version.mjs` and `workflow-block.test-util.mjs` (takes a workflow step's `run:` block out of the YAML, so `dependabot-auto-merge.test.mjs` and `tag-release.test.mjs` run the block itself)
-- `.github/required-checks.json` — the status checks the `main` ruleset requires, the only copy outside GitHub's settings
+- `.github/required-checks.json` — the status checks the `required checks` ruleset requires, the only copy outside GitHub's settings
 
 ## Development
 
@@ -64,7 +64,7 @@ Observing the protocol from outside — sending a request and recording what com
 
 ## Repository checks
 
-- The `main` ruleset requires the contexts listed in `.github/required-checks.json`. A workflow change keeps every pull-request workflow triggering unfiltered, keeps each gate an `if: always()` job that reads `needs.*.result`, and updates that file and the ruleset together
+- The `required checks` ruleset requires the contexts listed in `.github/required-checks.json`. A workflow change keeps every pull-request workflow triggering unfiltered, keeps each gate an `if: always()` job that reads `needs.*.result`, and updates that file and the ruleset together
 - Every job, and every step that fetches from outside GitHub, carries a `timeout-minutes`; third-party actions are pinned to a 40-character SHA with a version comment; nothing in CI writes to a pull request's branch
 - Keep `rust-macos` and `rust-windows` separate. For each OS, `ci-required` checks both a successful result and the first step's `ran=true` output. If a runner never picks up a job, re-run the failed jobs. `pnpm test ci-required` exercises the workflow's decision
 - CI's `typescript` job runs `pnpm test:coverage` and hands `coverage/lcov.info` to the `coverage` job, which uploads it to Codecov with the tokenless OIDC upload and is the only job with `id-token: write`; a lost report or a failed upload fails a pull request only, where `ci-required` requires that job; a push to `main` passes without it. The Rust crate is not measured. `codecov/project`, which Codecov reports once the upload has arrived, is one of the required checks (`codecov_contexts` in `.github/required-checks.json`)

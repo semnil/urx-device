@@ -122,7 +122,7 @@ jobs:
           name: typescript
           use_oidc: true
 
-  # One of the contexts the main ruleset requires (.github/required-checks.json).
+  # One of the contexts the "required checks" ruleset requires (.github/required-checks.json).
   # `if: always()` keeps it from being skipped when a job it needs fails: a
   # skipped required check reports success.
   ci-required:

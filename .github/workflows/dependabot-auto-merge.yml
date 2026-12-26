@@ -3,8 +3,8 @@ name: Dependabot auto-merge
 # Decides whether a Dependabot pull request merges on its own. For a Dependabot pull request in
 # which every updated dependency is a semver patch or a semver minor update, it enables
 # auto-merge (merge commit) pinned to the head commit it read, so a run for an older head cannot
-# enable it for a newer one; the merge then waits for the checks the main ruleset requires. A
-# minor update of a cargo crate below 1.0 does not count: Cargo treats a 0.x minor as
+# enable it for a newer one; the merge then waits for the checks the "required checks" ruleset
+# requires. A minor update of a cargo crate below 1.0 does not count: Cargo treats a 0.x minor as
 # incompatible, while Dependabot labels it semver-minor. The exception is cargo's alone; a minor
 # update of an npm package below 1.0 counts. Such a merge releases nothing: a release is a
 # version pull request of its own, and each application adopts a pinned commit in its own pull
