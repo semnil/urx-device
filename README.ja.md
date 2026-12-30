@@ -11,7 +11,7 @@ YAMAHA URX22・URX44・URX44V の機器の定義・意味のある操作・Devic
 
 | パス | 中身 |
 | --- | --- |
-| `packages/control` | `@urx/device-control`: TypeScript の定義・コーデック (値の変換)・呼び出し側が渡す通信の上で動く操作。`./catalog` と `./operations` は別の入口で、catalog は operations も OS やアプリの API も読み込まない |
+| `packages/control` | `@urx/device-control`: TypeScript の定義・コーデック (値の変換)・呼び出し側が渡す通信の上で動く操作と、それらを使って設定ファイルの適用を計画し実行する処理。`./catalog` と `./operations` は別の入口で、catalog は operations も OS やアプリの API も読み込まない |
 | `crates/transport` | `urx-device-transport`: Rust の Device Center との通信。Tauri にも Node-API にも依存しない |
 
 アプリのアダプター・GUI のプラン・端末の振る舞いは、それを使うアプリの側に置く。

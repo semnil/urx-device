@@ -11,7 +11,7 @@ Shared device definitions, semantic operations and Device Center transport for t
 
 | Path | Contents |
 | --- | --- |
-| `packages/control` | `@urx/device-control`: TypeScript definitions, codecs and operations over a caller-supplied transport. `./catalog` and `./operations` are separate entry points; the catalog never imports operations or platform APIs |
+| `packages/control` | `@urx/device-control`: TypeScript definitions, codecs and operations over a caller-supplied transport, and the composition that plans and applies a settings file through them. `./catalog` and `./operations` are separate entry points; the catalog never imports operations or platform APIs |
 | `crates/transport` | `urx-device-transport`: Rust Device Center transport, independent of Tauri and Node-API |
 
 Application adapters, GUI plans and terminal behavior stay in the consuming applications.
