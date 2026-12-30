@@ -6,7 +6,7 @@ Shared device knowledge for the YAMAHA URX22 / URX44 / URX44V: model capabilitie
 
 ## Structure
 
-- `packages/control` — `@urx/device-control`. `src/catalog/` holds definitions and codecs; `src/operations/` holds operations over a transport the caller supplies. The catalog never imports operations
+- `packages/control` — `@urx/device-control`. `src/catalog/` holds definitions and codecs; `src/operations/` holds operations over a transport the caller supplies; `src/composition/` plans and applies a settings file's CURRENT values through those operations and is exported from `./operations`. The catalog never imports operations
 - `crates/transport` — `urx-device-transport`: discovery, connections, request/reply matching, notifications and subscriptions
 - `scripts/` — repository tooling: `version.mjs` and `workflow-block.test-util.mjs` (takes a workflow step's `run:` block out of the YAML, so `dependabot-auto-merge.test.mjs` and `tag-release.test.mjs` run the block itself)
 - `.github/required-checks.json` — the status checks the `required checks` ruleset requires, the only copy outside GitHub's settings
@@ -41,7 +41,7 @@ A local verification names every one of these commands; a command left out is na
 - **Requested values are sent as requested.** No GUI defaulting, state prediction, corrective writes, automatic restoration of related values, retries, rollback or replay. Device-driven changes to related values are accepted and observed
 - **A request acknowledgment is not readback evidence**, and progress already accepted is kept when a later step fails
 - **A single send is the baseline.** A second write for one setting needs measured evidence; stereo presentation alone is not that evidence
-- **Bind the mappings the design selects, and only those.** A setting, model and address enters the catalog when the design record selects it, including a mapping that design records as not yet verified on that model. A mapping the design makes depend on evidence (for example F03-G write multiplicity, or D15 firmware facts) stays unbound until that evidence exists; never add an address the design does not select
+- **Bind the mappings the design selects, and only those.** A setting, model and address enters the catalog when the design record selects it, including a mapping that design records as not yet verified on that model. A mapping the design makes depend on evidence (for example D15: URX44 has no validated firmware entry) stays unbound until that evidence exists; never add an address the design does not select
 
 ## Primary sources
 
@@ -67,8 +67,8 @@ Observing the protocol from outside — sending a request and recording what com
 - The `required checks` ruleset requires the contexts listed in `.github/required-checks.json`. A workflow change keeps every pull-request workflow triggering unfiltered, keeps each gate an `if: always()` job that reads `needs.*.result`, and updates that file and the ruleset together
 - Every job, and every step that fetches from outside GitHub, carries a `timeout-minutes`; third-party actions are pinned to a 40-character SHA with a version comment; nothing in CI writes to a pull request's branch
 - Keep `rust-macos` and `rust-windows` separate. For each OS, `ci-required` checks both a successful result and the first step's `ran=true` output. If a runner never picks up a job, re-run the failed jobs. `pnpm test ci-required` exercises the workflow's decision
-- CI's `typescript` job runs `pnpm test:coverage` and hands `coverage/lcov.info` to the `coverage` job, which uploads it to Codecov with the tokenless OIDC upload and is the only job with `id-token: write`; a lost report or a failed upload fails a pull request only, where `ci-required` requires that job; a push to `main` passes without it. The Rust crate is not measured. `codecov/project`, which Codecov reports once the upload has arrived, is one of the required checks (`codecov_contexts` in `.github/required-checks.json`)
-- A Dependabot pull request in which every updated dependency is a patch or a minor update, a minor update of a cargo crate below 1.0 excepted, merges on its own once the required checks pass; a major update, and any pull request that is not one verified Dependabot commit at the head, stays open for a person. `.github/workflows/dependabot-auto-merge.yml` decides it in the job that reports `auto-merge`, a required context, and its header says why each condition is there; `pnpm test dependabot-auto-merge` runs that decision against each kind of update. The merge is attributed to `GITHUB_TOKEN`, so `ci.yml` does not run on its merge commit, and the branch it leaves behind is deleted by hand
+- `coverage` in `ci.yml` is the only job with `id-token: write`, and `codecov/project` is a required check (`codecov_contexts` in `.github/required-checks.json`). Before changing the coverage upload, read the comments on that job
+- A Dependabot pull request whose updates are all patch or minor merges on its own once the required checks pass; one that holds a major update or a minor update of a cargo crate below 1.0, and any pull request that is not one verified Dependabot commit at the head, wait for a person. When a pull request that merged on its own leaves its branch behind, delete the branch by hand. Before changing this, read the header of `.github/workflows/dependabot-auto-merge.yml`; `pnpm test dependabot-auto-merge` runs its decision against each kind of update
 
 ## Conventions
 
